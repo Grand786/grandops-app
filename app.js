@@ -20,7 +20,10 @@
     payMode: "Cash",
     billItems: [{ name: "", qty: "", amount: "" }],
     boxWarn: null,        // {items:[...]} pending box confirmation
-    reqPanel: null        // {type, coll, recordId, label}
+    reqPanel: null,       // {type, coll, recordId, label}
+    exportOpen: false,    // export/download modal visibility
+    exp: null,            // {storeId, format, sel:{key:bool}} while modal is open
+    lightbox: null        // receipt photo data URL while the photo viewer is open
   };
 
   /* ---------------- helpers ---------------- */
@@ -56,6 +59,65 @@
     setTimeout(function () { t.classList.remove("show"); }, 2400);
   }
   function db() { return D.snapshot(); }
+
+  /* ---------------- receipt photo helpers ---------------- */
+  var PHOTO_MAX_SIDE = 1200;    // px — longest side after compression
+  var PHOTO_TARGET_LEN = 400000; // data-URL chars ≈ 300 KB of JPEG (Firestore docs cap at 1 MB)
+  function fitDimensions(w, h, maxSide) {
+    w = +w || 0; h = +h || 0;
+    if (!w || !h) return { width: 0, height: 0 };
+    var scale = Math.min(1, maxSide / Math.max(w, h));
+    return { width: Math.max(1, Math.round(w * scale)), height: Math.max(1, Math.round(h * scale)) };
+  }
+  // Reads an image File, shrinks it on a canvas and calls cb(err, jpegDataUrl).
+  // Quality steps down until the data URL is under PHOTO_TARGET_LEN.
+  function compressImageFile(file, cb) {
+    var reader = new FileReader();
+    reader.onerror = function () { cb(new Error("Could not read that photo.")); };
+    reader.onload = function () {
+      var img = new Image();
+      img.onerror = function () { cb(new Error("That file is not a photo.")); };
+      img.onload = function () {
+        try {
+          var dim = fitDimensions(img.naturalWidth || img.width, img.naturalHeight || img.height, PHOTO_MAX_SIDE);
+          var canvas = document.createElement("canvas");
+          canvas.width = dim.width; canvas.height = dim.height;
+          canvas.getContext("2d").drawImage(img, 0, 0, dim.width, dim.height);
+          var qualities = [0.72, 0.55, 0.4];
+          var url = "";
+          for (var i = 0; i < qualities.length; i++) {
+            url = canvas.toDataURL("image/jpeg", qualities[i]);
+            if (url.length <= PHOTO_TARGET_LEN) break;
+          }
+          cb(null, url);
+        } catch (e) { cb(e); }
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  }
+  function openLightbox(src) { if (src) { state.lightbox = src; render(); } }
+  function closeLightbox() { state.lightbox = null; render(); }
+  function lightboxHtml() {
+    return '<div class="lightbox" id="lbOverlay">' +
+      '<button class="lightbox-x" id="lbClose" aria-label="Close photo">✕</button>' +
+      '<img src="' + state.lightbox + '" alt="Receipt photo"></div>';
+  }
+  function bindLightbox() {
+    var ov = $("#lbOverlay");
+    if (!ov) return;
+    $("#lbClose").addEventListener("click", closeLightbox);
+    ov.addEventListener("click", function (e) { if (e.target === ov) closeLightbox(); });
+  }
+  // Any thumbnail carrying a purchase id opens that purchase's receipt photo.
+  function bindPhotoThumbs() {
+    document.querySelectorAll("[data-photo-pid]").forEach(function (im) {
+      im.addEventListener("click", function () {
+        var p = db().purchases.filter(function (x) { return x.id === im.getAttribute("data-photo-pid"); })[0];
+        if (p) openLightbox(p.receiptPhoto);
+      });
+    });
+  }
   function storeById(id) { return db().stores.filter(function (s) { return s.id === id; })[0]; }
   function storeName(id) { var s = storeById(id); return s ? s.name : "—"; }
   function initials(name) {
@@ -98,7 +160,7 @@
   }
   function signOut() {
     try { localStorage.removeItem(LS_SESSION); } catch (e) {}
-    state.user = null; render();
+    state.user = null; state.lightbox = null; render();
   }
 
   /* ---------------- shell ---------------- */
@@ -129,7 +191,7 @@
           '<span class="chip role">' + esc(roleLabel(state.user.role)) + "</span>" +
           '<span class="chip">' + esc(state.user.email) + "</span>" +
           '<span class="header-actions">' +
-            (isOwner() ? '<button class="hbtn" id="btnExport">⬇ Excel</button>' : "") +
+            '<button class="hbtn" id="btnExport">⬇ Download</button>' +
             '<button class="hbtn" id="btnOut">Sign out</button>' +
           "</span>" +
         "</div>" +
@@ -140,8 +202,12 @@
           ? '<span class="nav-badge">' + pendingCount() + "</span>" : "";
         return '<button data-nav="' + n[0] + '" class="' + (state.view === n[0] ? "active" : "") + '">' +
           '<span class="ic">' + n[1] + "</span>" + n[2] + badge + "</button>";
-      }).join("") + "</nav>";
+      }).join("") + "</nav>" +
+      (state.exportOpen && state.exp ? exportModalHtml() : "") +
+      (state.lightbox ? lightboxHtml() : "");
     bindShell(); bindView();
+    if (state.exportOpen) bindExportModal();
+    if (state.lightbox) bindLightbox();
   }
   function roleLabel(r) { return r === "owner" ? "OWNER" : r === "stock" ? "STOCK MANAGER" : "MANAGER"; }
 
@@ -153,7 +219,7 @@
       });
     });
     var out = $("#btnOut"); if (out) out.addEventListener("click", signOut);
-    var ex = $("#btnExport"); if (ex) ex.addEventListener("click", exportExcel);
+    var ex = $("#btnExport"); if (ex) ex.addEventListener("click", openExportModal);
   }
 
   function viewHtml() {
@@ -252,8 +318,8 @@
       if (f.storeId === sid) rows.push({ date: f.date, ts: f.createdAt, kind: "Funds Added", amt: +f.amount, sub: "By " + f.byEmail });
     });
     d.purchases.forEach(function (p) {
-      if (p.storeId === sid) rows.push({ date: p.date, ts: p.createdAt, kind: "Purchase · " + p.billNo, amt: -(+p.total), sub: itemsSummary(p) + " · Supplier " + p.supplier + " · by " + p.buyerEmail });
-      if (p.forStoreId === sid && p.storeId !== sid) rows.push({ date: p.date, ts: p.createdAt, kind: "Stock Received · " + p.billNo, amt: 0, sub: itemsSummary(p) + " · bought by " + storeName(p.storeId) });
+      if (p.storeId === sid) rows.push({ date: p.date, ts: p.createdAt, kind: "Purchase · " + p.billNo, amt: -(+p.total), sub: itemsSummary(p) + " · Supplier " + p.supplier + " · by " + p.buyerEmail, pid: p.id, photo: p.receiptPhoto });
+      if (p.forStoreId === sid && p.storeId !== sid) rows.push({ date: p.date, ts: p.createdAt, kind: "Stock Received · " + p.billNo, amt: 0, sub: itemsSummary(p) + " · bought by " + storeName(p.storeId), pid: p.id, photo: p.receiptPhoto });
     });
     d.transfers.forEach(function (t) {
       if (t.status !== "Approved") return;
@@ -283,7 +349,9 @@
     html += rows.map(function (r) {
       return '<div class="list-row"><div class="lr-top"><span class="lr-title">' + esc(r.kind) + "</span>" +
         (r.amt ? '<span class="lr-amt ' + (r.amt > 0 ? "pos" : "neg") + '">' + (r.amt > 0 ? "+" : "−") + " " + fmtR(Math.abs(r.amt)) + "</span>" : "") +
-        '</div><div class="lr-sub">' + esc(r.sub) + " · " + fmtDate(r.date) + "</div></div>";
+        '</div><div class="lr-sub">' + esc(r.sub) + " · " + fmtDate(r.date) + "</div>" +
+        (r.photo ? '<img class="receipt-thumb" data-photo-pid="' + r.pid + '" src="' + r.photo + '" alt="Receipt photo — tap to view">' : "") +
+        "</div>";
     }).join("");
     return html + "</div>";
   }
@@ -291,6 +359,7 @@
     return (p.items || []).map(function (i) { return i.name + " × " + i.qty; }).join(", ");
   }
   function bindStoreDetail() {
+    bindPhotoThumbs();
     var b = $("#btnBack");
     if (b) b.addEventListener("click", function () { state.view = "home"; render(); });
   }
@@ -391,8 +460,20 @@
       '<label class="flabel">Payment</label><div class="toggle" id="pfPayToggle">' +
         '<button data-pay="Cash" class="' + (state.payMode === "Cash" ? "on" : "") + '">💵 Cash</button>' +
         '<button data-pay="Online" class="' + (state.payMode === "Online" ? "on" : "") + '">🏦 Online</button></div>' +
-      '<label class="flabel">Receipt Photo</label><input class="finput" id="pfReceipt" type="file" accept="image/*">' +
-      (state.pfReceipt ? '<img class="receipt-img" src="' + state.pfReceipt + '" alt="receipt">' : "") +
+      '<label class="flabel">Receipt Photo</label>' +
+      '<div class="photo-box">' +
+      (state.pfReceipt
+        ? '<img class="photo-preview" id="pfPreview" src="' + state.pfReceipt + '" alt="Receipt photo — tap to view full size">' +
+          '<div class="photo-actions">' +
+          '<button class="btn secondary" id="pfReplace" type="button">🔄 Replace</button>' +
+          '<button class="btn red" id="pfRemove" type="button">🗑️ Remove</button></div>'
+        : '<div class="photo-actions">' +
+          '<button class="btn" id="pfCamBtn" type="button">📷 Camera</button>' +
+          '<button class="btn secondary" id="pfUpBtn" type="button">🖼️ Upload Photo</button></div>') +
+      '<p class="photo-help">The photo is saved with this bill in the app database — the owner can see it too.</p>' +
+      '<input type="file" id="pfCamInput" accept="image/*" capture="environment" style="display:none">' +
+      '<input type="file" id="pfUpInput" accept="image/*" style="display:none">' +
+      "</div>" +
       '<label class="flabel">Notes</label><textarea class="finput" id="pfNotes" placeholder="Optional note">' + esc(state.pfNotes || "") + "</textarea>" +
       '<div id="pfErr"></div>' +
       '<div class="btn-row"><button class="btn" id="pfSave">Save Bill</button></div>' +
@@ -446,14 +527,35 @@
     document.querySelectorAll("#pfPayToggle button").forEach(function (b) {
       b.addEventListener("click", function () { readBillForm(); state.payMode = b.getAttribute("data-pay"); render(); });
     });
-    var rc = $("#pfReceipt");
-    if (rc) rc.addEventListener("change", function () {
-      var file = rc.files && rc.files[0];
+    function handlePhotoFile(file) {
       if (!file) return;
-      var reader = new FileReader();
-      reader.onload = function () { readBillForm(); state.pfReceipt = reader.result; render(); };
-      reader.readAsDataURL(file);
+      toast("Processing photo…");
+      compressImageFile(file, function (err, url) {
+        if (err) { toast(err.message || "Photo could not be added."); return; }
+        readBillForm(); state.pfReceipt = url; render();
+        toast("Photo added ✔");
+      });
+    }
+    [["#pfCamInput", "#pfCamBtn"], ["#pfUpInput", "#pfUpBtn"]].forEach(function (pair) {
+      var inp = $(pair[0]), btn = $(pair[1]);
+      if (inp) inp.addEventListener("change", function () {
+        handlePhotoFile(inp.files && inp.files[0]);
+        inp.value = ""; // allow picking the same photo again later
+      });
+      if (btn) btn.addEventListener("click", function () { readBillForm(); if (inp) inp.click(); });
     });
+    var rep = $("#pfReplace");
+    if (rep) rep.addEventListener("click", function () {
+      readBillForm();
+      var inp = $("#pfUpInput");
+      if (inp) inp.click();
+    });
+    var rem = $("#pfRemove");
+    if (rem) rem.addEventListener("click", function () {
+      readBillForm(); state.pfReceipt = ""; render();
+    });
+    var prev = $("#pfPreview");
+    if (prev) prev.addEventListener("click", function () { openLightbox(state.pfReceipt); });
     var ns = $("#pfNewSup");
     if (ns) ns.addEventListener("click", function () {
       $("#pfSupNew").innerHTML = '<div style="display:flex;gap:8px;margin-top:8px">' +
@@ -537,7 +639,7 @@
       "\nBill " + esc(p.billNo) + " · by " + esc(p.buyerEmail) +
       (p.notes ? "\n📝 " + esc(p.notes) : "") + "</div>" +
       '<div class="mt"><span class="badge ' + (p.status === "In Stock" ? "instock" : "grey") + '">' + esc(p.status) + "</span></div>" +
-      (p.receiptPhoto ? '<img class="receipt-img" src="' + p.receiptPhoto + '" alt="receipt">' : "");
+      (p.receiptPhoto ? '<img class="receipt-thumb" data-photo-pid="' + p.id + '" src="' + p.receiptPhoto + '" alt="Receipt photo — tap to view">' : "");
     if (isOwner()) {
       html += '<div class="btn-row"><button class="btn secondary small" data-pstatus="' + p.id + '">Change Status</button>' +
         '<button class="btn red small" data-pdel="' + p.id + '">Delete</button></div>';
@@ -565,6 +667,7 @@
       '<button class="btn secondary small" id="rpCancel">Cancel</button></div></div>';
   }
   function bindPurchases() {
+    bindPhotoThumbs();
     var s = $("#puSearch");
     if (s) s.addEventListener("input", function () {
       state.purchaseSearch = s.value;
@@ -1014,7 +1117,7 @@
       '<p class="small mut mt">Current stock login: ' + esc(settings.stockEmail || "—") + "</p></div>" +
 
       '<div class="card"><h3>📊 Data</h3>' +
-      '<div class="btn-row"><button class="btn green" id="setExport">⬇ Export Full Workbook (Excel)</button></div>' +
+      '<div class="btn-row"><button class="btn green" id="setExport">⬇ Download / Export (Excel or PDF)</button></div>' +
       (D.mode === "local" ? '<div class="btn-row"><button class="btn red" id="setReset">Reset Demo Data to Seed</button></div>' : "") +
       "</div></div>";
     return html;
@@ -1059,7 +1162,7 @@
       job.then(function () { return D.saveSettings({ stockEmail: email }); })
         .then(function () { toast("Stock person saved ✔"); render(); });
     });
-    $("#setExport").addEventListener("click", exportExcel);
+    $("#setExport").addEventListener("click", openExportModal);
     var reset = $("#setReset");
     if (reset) reset.addEventListener("click", function () {
       if (window.GOData._backend.resetToSeed) {
@@ -1068,67 +1171,270 @@
     });
   }
 
-  /* ---------------- Excel export ---------------- */
-  function workbookSheets() {
-    var d = db();
-    var ledgerHeader = ["Store", "Manager", "Opening", "Funds Added", "Transfers In", "Transfers Out", "Purchases", "Balance", "Owes", "Gets"];
-    var ledger = [ledgerHeader];
-    var tot = { o: 0, f: 0, ti: 0, to: 0, p: 0, b: 0, ow: 0, g: 0 };
-    d.stores.forEach(function (s) {
-      var st = D.computeStoreStats(d, s.id);
-      ledger.push([s.name, s.managerEmail, st.opening, st.fundsAdded, st.transfersIn, st.transfersOut, st.purchases, st.balance, st.owes, st.gets]);
-      tot.o += st.opening; tot.f += st.fundsAdded; tot.ti += st.transfersIn; tot.to += st.transfersOut;
-      tot.p += st.purchases; tot.b += st.balance; tot.ow += st.owes; tot.g += st.gets;
-    });
-    ledger.push(["TOTAL", "", tot.o, tot.f, tot.ti, tot.to, tot.p, tot.b, tot.ow, tot.g]);
-    return {
-      "Ledger": ledger,
-      "Funds": [["Date", "Store", "Amount", "By"]].concat(d.funds.map(function (f) {
-        return [f.date, storeName(f.storeId), f.amount, f.byEmail];
-      })),
-      "Purchases": [["Date", "Store", "Buyer Email", "Supplier", "Item", "Quantity", "Amount", "Payment Mode", "Receipt Link", "Notes", "Status", "Bill No", "For Store"]].concat(
-        d.purchases.reduce(function (acc, p) {
-          (p.items || []).forEach(function (it) {
-            acc.push([p.date, storeName(p.storeId), p.buyerEmail, p.supplier, it.name, it.qty, it.amount,
-              p.paymentMode, p.receiptPhoto ? "(photo in app)" : "", p.notes, p.status, p.billNo, storeName(p.forStoreId)]);
-          });
-          return acc;
-        }, [])),
-      "Transfers": [["Date", "From Store", "To Store", "Amount", "Requested By", "Status", "Decided By"]].concat(d.transfers.map(function (t) {
-        return [t.date, storeName(t.fromStoreId), storeName(t.toStoreId), t.amount, t.requestedBy, t.status, t.decidedBy || ""];
-      })),
-      "Dues": [["Date", "Payer Store (Gets)", "Owed By Store (Owes)", "Amount", "Item", "Qty", "Status", "Settled Date", "Created By"]].concat(d.dues.map(function (du) {
-        return [du.date, storeName(du.creditorStoreId), storeName(du.debtorStoreId), du.amount, du.item, du.qty, du.status, du.settledDate || "", du.createdBy || ""];
-      })),
-      "Boxes": [["Date", "Box No", "Store", "Weight KG", "Length", "Width", "Height", "Items", "Packed By"]].concat(d.boxes.map(function (b) {
-        return [b.date, b.boxNo, storeName(b.storeId), b.weightKg, b.length, b.width, b.height, b.items, b.packedBy];
-      })),
-      "Stores": [["Store", "Manager Email", "Opening Balance", "WhatsApp"]].concat(d.stores.map(function (s) {
-        return [s.name, s.managerEmail, s.opening, s.whatsapp];
-      })),
-      "Suppliers": [["Supplier", "Added By"]].concat(d.suppliers.map(function (s) { return [s.name, s.addedBy || ""]; })),
-      "Users": [["Email", "Role", "Store"]].concat(d.users.map(function (u) {
-        return [u.email, roleLabel(u.role), u.storeId ? storeName(u.storeId) : ""];
-      })),
-      "Requests": [["Type", "Store", "Requested By", "Details", "Status", "Decided By", "Date"]].concat(d.requests.map(function (r) {
-        return [r.type, storeName(r.storeId), r.requestedBy, r.details, r.status, r.decidedBy || "", fmtDate(r.createdAt)];
-      }))
-    };
+  /* ---------------- export / download ----------------
+     One flow for every role: pick a store (owner & stock can
+     pick any store or All Stores; a manager is locked to their
+     own store), tick the sections wanted ("Sab Kuch" = all),
+     choose Excel (.xlsx, CSV fallback) or PDF (print view). */
+  var EXPORT_SECTIONS = [
+    { key: "ledger",    label: "Ledger Summary", sheet: "Ledger" },
+    { key: "funds",     label: "Funds",          sheet: "Funds" },
+    { key: "purchases", label: "Purchases",      sheet: "Purchases" },
+    { key: "transfers", label: "Transfers",      sheet: "Transfers" },
+    { key: "dues",      label: "Dues",           sheet: "Dues" },
+    { key: "boxes",     label: "Boxes",          sheet: "Boxes" },
+    { key: "stock",     label: "Stock",          sheet: "Stock" }
+  ];
+  function expAllowed(key) {
+    // Stock manager only handles boxes & stock — the rest is money data.
+    if (isStock()) return key === "boxes" || key === "stock";
+    return true;
   }
-  function exportExcel() {
-    var sheets = workbookSheets();
-    var fname = "Ship_2_Grow_" + todayStr();
+  function expStores(scope) {
+    var d = db();
+    return scope === "ALL" ? d.stores : d.stores.filter(function (s) { return s.id === scope; });
+  }
+  function expInScope(ids, scope) { return scope === "ALL" || ids.indexOf(scope) >= 0; }
+
+  function sectionCount(key, scope) {
+    var d = db();
+    switch (key) {
+      case "ledger": return expStores(scope).length;
+      case "funds": return d.funds.filter(function (f) { return expInScope([f.storeId], scope); }).length;
+      case "purchases": return d.purchases.filter(function (p) { return expInScope([p.storeId, p.forStoreId], scope); }).length;
+      case "transfers": return d.transfers.filter(function (t) { return expInScope([t.fromStoreId, t.toStoreId], scope); }).length;
+      case "dues": return d.dues.filter(function (du) { return expInScope([du.debtorStoreId, du.creditorStoreId], scope); }).length;
+      case "boxes": return d.boxes.filter(function (b) { return expInScope([b.storeId], scope); }).length;
+      case "stock": return expStores(scope).reduce(function (a, s) { return a + D.computeStock(d, s.id).length; }, 0);
+    }
+    return 0;
+  }
+
+  /* Builds [{key, title, sheet, aoa, money:[colIdx]}] for the chosen
+     sections, scoped to one store or ALL. aoa[0] is the header row;
+     amounts stay numeric (Excel can sum them) and the PDF renderer
+     formats the `money` columns with fmtR. Dates use fmtDate. */
+  function buildExportData(scope, keys) {
+    var d = db();
+    function byDate(a, b) {
+      return String(a.date || "").localeCompare(String(b.date || "")) ||
+        String(a.createdAt || "").localeCompare(String(b.createdAt || ""));
+    }
+    var out = [];
+    EXPORT_SECTIONS.forEach(function (sec) {
+      if (keys.indexOf(sec.key) < 0) return;
+      var aoa = null, money = [];
+      if (sec.key === "ledger") {
+        aoa = [["Store", "Manager", "Opening", "Funds Added", "Transfers In", "Transfers Out", "Purchases", "Balance", "Owes", "Gets"]];
+        money = [2, 3, 4, 5, 6, 7, 8, 9];
+        var tot = [0, 0, 0, 0, 0, 0, 0, 0];
+        expStores(scope).forEach(function (s) {
+          var st = D.computeStoreStats(d, s.id);
+          var row = [s.name, s.managerEmail, st.opening, st.fundsAdded, st.transfersIn, st.transfersOut, st.purchases, st.balance, st.owes, st.gets];
+          aoa.push(row);
+          row.slice(2).forEach(function (v, i) { tot[i] += +v || 0; });
+        });
+        if (scope === "ALL") aoa.push(["TOTAL", ""].concat(tot));
+      }
+      if (sec.key === "funds") {
+        var frows = d.funds.filter(function (f) { return expInScope([f.storeId], scope); }).slice().sort(byDate);
+        aoa = [["Date", "Store", "Amount", "By"]].concat(frows.map(function (f) {
+          return [fmtDate(f.date), storeName(f.storeId), +f.amount || 0, f.byEmail];
+        }));
+        money = [2];
+        aoa.push(["TOTAL", "", frows.reduce(function (a, f) { return a + (+f.amount || 0); }, 0), ""]);
+      }
+      if (sec.key === "purchases") {
+        var prows = d.purchases.filter(function (p) { return expInScope([p.storeId, p.forStoreId], scope); }).slice().sort(byDate);
+        var ptotal = 0;
+        aoa = [["Date", "Store", "Buyer Email", "Supplier", "Item", "Quantity", "Amount", "Payment Mode", "Receipt Link", "Notes", "Status", "Bill No", "For Store"]];
+        prows.forEach(function (p) {
+          (p.items || []).forEach(function (it) {
+            ptotal += +it.amount || 0;
+            aoa.push([fmtDate(p.date), storeName(p.storeId), p.buyerEmail, p.supplier, it.name, it.qty, +it.amount || 0,
+              p.paymentMode, p.receiptPhoto ? "(photo in app)" : "", p.notes || "", p.status, p.billNo, storeName(p.forStoreId)]);
+          });
+        });
+        money = [6];
+        aoa.push(["TOTAL", "", "", "", "", "", ptotal, "", "", "", "", "", ""]);
+      }
+      if (sec.key === "transfers") {
+        var trows = d.transfers.filter(function (t) { return expInScope([t.fromStoreId, t.toStoreId], scope); }).slice().sort(byDate);
+        aoa = [["Date", "From Store", "To Store", "Amount", "Requested By", "Status", "Decided By"]].concat(trows.map(function (t) {
+          return [fmtDate(t.date), storeName(t.fromStoreId), storeName(t.toStoreId), +t.amount || 0, t.requestedBy, t.status, t.decidedBy || ""];
+        }));
+        money = [3];
+        aoa.push(["TOTAL", "", "", trows.reduce(function (a, t) { return a + (+t.amount || 0); }, 0), "", "", ""]);
+      }
+      if (sec.key === "dues") {
+        var drows = d.dues.filter(function (du) { return expInScope([du.debtorStoreId, du.creditorStoreId], scope); }).slice().sort(byDate);
+        aoa = [["Date", "Payer Store (Gets)", "Owed By Store (Owes)", "Amount", "Item", "Qty", "Status", "Settled Date", "Created By"]].concat(drows.map(function (du) {
+          return [fmtDate(du.date), storeName(du.creditorStoreId), storeName(du.debtorStoreId), +du.amount || 0, du.item, du.qty, du.status,
+            du.settledDate ? fmtDate(du.settledDate) : "", du.createdBy || ""];
+        }));
+        money = [3];
+        aoa.push(["TOTAL", "", "", drows.reduce(function (a, du) { return a + (+du.amount || 0); }, 0), "", "", "", "", ""]);
+      }
+      if (sec.key === "boxes") {
+        var brows = d.boxes.filter(function (b) { return expInScope([b.storeId], scope); }).slice().sort(byDate);
+        aoa = [["Date", "Box No", "Store", "Weight KG", "Length", "Width", "Height", "Items", "Packed By"]].concat(brows.map(function (b) {
+          return [fmtDate(b.date), b.boxNo, storeName(b.storeId), b.weightKg, b.length, b.width, b.height, b.items, b.packedBy];
+        }));
+        money = [];
+      }
+      if (sec.key === "stock") {
+        aoa = [["Store", "Item", "In", "Out", "Left"]];
+        expStores(scope).forEach(function (s) {
+          D.computeStock(d, s.id).forEach(function (r) {
+            aoa.push([s.name, r.name, r.inQty, r.outQty, r.left]);
+          });
+        });
+        money = [];
+      }
+      out.push({ key: sec.key, title: sec.label, sheet: sec.sheet, aoa: aoa, money: money });
+    });
+    return out;
+  }
+
+  /* ---------------- export modal ---------------- */
+  function openExportModal() {
+    var sel = {};
+    EXPORT_SECTIONS.forEach(function (s) { sel[s.key] = expAllowed(s.key); });
+    state.exp = {
+      storeId: (isOwner() || isStock()) ? "ALL" : myStoreId(),
+      format: "xlsx",
+      sel: sel
+    };
+    state.exportOpen = true;
+    render();
+  }
+  function closeExportModal() {
+    state.exportOpen = false; state.exp = null; render();
+  }
+  function exportModalHtml() {
+    var exp = state.exp, d = db();
+    var storePart;
+    if (isOwner() || isStock()) {
+      var opts = '<option value="ALL"' + (exp.storeId === "ALL" ? " selected" : "") + ">🌍 All Stores</option>" +
+        d.stores.map(function (s) {
+          return '<option value="' + s.id + '"' + (exp.storeId === s.id ? " selected" : "") + ">" + esc(s.name) + "</option>";
+        }).join("");
+      storePart = '<label class="flabel">Store</label><select class="finput" id="expStore">' + opts + "</select>";
+    } else {
+      storePart = '<label class="flabel">Store</label><input class="finput" value="' + esc(storeName(myStoreId())) + '" disabled>';
+    }
+    var checks = EXPORT_SECTIONS.map(function (s) {
+      var allowed = expAllowed(s.key);
+      var cnt = allowed ? sectionCount(s.key, exp.storeId) : 0;
+      return '<label class="exp-check' + (allowed ? "" : " off") + '">' +
+        '<input type="checkbox" data-expsec="' + s.key + '"' + (allowed && exp.sel[s.key] ? " checked" : "") + (allowed ? "" : " disabled") + ">" +
+        "<span>" + esc(s.label) + "</span>" +
+        '<span class="cnt">' + (allowed ? cnt + (cnt === 1 ? " record" : " records") : "not available") + "</span></label>";
+    }).join("");
+    return '<div class="modal-overlay" id="expOverlay"><div class="modal-card">' +
+      '<div class="modal-head"><h3>⬇ Download / Export</h3>' +
+      '<button class="modal-x" id="expClose" aria-label="Close">✕</button></div>' +
+      '<p class="small mut">Pick a store, tick the sections you want, choose a format — done.</p>' +
+      storePart +
+      '<label class="flabel">Sections</label>' +
+      '<label class="exp-check all"><input type="checkbox" id="expAll"><span><b>Sab Kuch (Everything)</b></span></label>' +
+      checks +
+      '<label class="flabel">Format</label>' +
+      '<div class="toggle" id="expFmt">' +
+        '<button data-fmt="xlsx" class="' + (exp.format === "xlsx" ? "on" : "") + '">📊 Excel (.xlsx)</button>' +
+        '<button data-fmt="pdf" class="' + (exp.format === "pdf" ? "on" : "") + '">📄 PDF (print)</button></div>' +
+      '<div id="expErr"></div>' +
+      '<div class="btn-row"><button class="btn" id="expGo">⬇ Download</button>' +
+      '<button class="btn secondary" id="expCancel">Cancel</button></div>' +
+      "</div></div>";
+  }
+  function syncExpMaster() {
+    var all = true, any = false;
+    document.querySelectorAll("[data-expsec]").forEach(function (b) {
+      if (b.disabled) return;
+      if (b.checked) any = true; else all = false;
+    });
+    var m = $("#expAll");
+    if (m) { m.checked = all && any; m.indeterminate = any && !all; }
+  }
+  function bindExportModal() {
+    var overlay = $("#expOverlay");
+    if (!overlay) return;
+    $("#expClose").addEventListener("click", closeExportModal);
+    $("#expCancel").addEventListener("click", closeExportModal);
+    overlay.addEventListener("click", function (e) { if (e.target === overlay) closeExportModal(); });
+    var storeSel = $("#expStore");
+    if (storeSel) storeSel.addEventListener("change", function () {
+      document.querySelectorAll("[data-expsec]").forEach(function (b) {
+        state.exp.sel[b.getAttribute("data-expsec")] = b.checked;
+      });
+      state.exp.storeId = storeSel.value;
+      render(); // refresh record counts for the newly chosen store
+    });
+    document.querySelectorAll("[data-expsec]").forEach(function (b) {
+      b.addEventListener("change", function () {
+        state.exp.sel[b.getAttribute("data-expsec")] = b.checked;
+        syncExpMaster();
+      });
+    });
+    var master = $("#expAll");
+    if (master) master.addEventListener("change", function () {
+      document.querySelectorAll("[data-expsec]").forEach(function (b) {
+        if (b.disabled) return;
+        b.checked = master.checked;
+        state.exp.sel[b.getAttribute("data-expsec")] = master.checked;
+      });
+    });
+    document.querySelectorAll("#expFmt [data-fmt]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        state.exp.format = b.getAttribute("data-fmt");
+        document.querySelectorAll("#expFmt [data-fmt]").forEach(function (x) {
+          x.classList.toggle("on", x === b);
+        });
+      });
+    });
+    syncExpMaster();
+    $("#expGo").addEventListener("click", function () {
+      var scope = (isOwner() || isStock()) ? state.exp.storeId : myStoreId();
+      var keys = EXPORT_SECTIONS.filter(function (s) {
+        return expAllowed(s.key) && state.exp.sel[s.key];
+      }).map(function (s) { return s.key; });
+      if (!keys.length) {
+        $("#expErr").innerHTML = '<div class="err">Please tick at least one section.</div>';
+        return;
+      }
+      var sections = buildExportData(scope, keys);
+      if (state.exp.format === "pdf") {
+        var el = document.getElementById("printReport");
+        if (!el) { el = document.createElement("div"); el.id = "printReport"; document.body.appendChild(el); }
+        el.innerHTML = reportHtml(sections, scope);
+        closeExportModal();
+        setTimeout(function () { window.print(); }, 150);
+      } else {
+        downloadExcel(sections, scope);
+        closeExportModal();
+      }
+    });
+  }
+
+  /* ---------------- export: Excel / CSV ---------------- */
+  function exportFileBase(scope) {
+    var label = scope === "ALL" ? "All_Stores" : storeName(scope).replace(/[^\w]+/g, "_");
+    return "GrandOps_" + label + "_" + todayStr();
+  }
+  function downloadExcel(sections, scope) {
+    var fname = exportFileBase(scope);
     if (typeof XLSX !== "undefined") {
       var wb = XLSX.utils.book_new();
-      Object.keys(sheets).forEach(function (name) {
-        XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(sheets[name]), name.slice(0, 31));
+      sections.forEach(function (s) {
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(s.aoa), s.sheet.slice(0, 31));
       });
       XLSX.writeFile(wb, fname + ".xlsx");
-      toast("Excel workbook downloaded ✔");
+      toast("Excel downloaded ✔");
     } else {
       // CSV fallback (opens fine in Excel)
-      var csv = Object.keys(sheets).map(function (name) {
-        return "=== " + name + " ===\n" + sheets[name].map(function (row) {
+      var csv = sections.map(function (s) {
+        return "=== " + s.sheet + " ===\n" + s.aoa.map(function (row) {
           return row.map(function (c) {
             c = String(c == null ? "" : c);
             return /[",\n]/.test(c) ? '"' + c.replace(/"/g, '""') + '"' : c;
@@ -1141,6 +1447,32 @@
       setTimeout(function () { URL.revokeObjectURL(a.href); }, 2000);
       toast("Downloaded as CSV (Excel-compatible)");
     }
+  }
+
+  /* ---------------- export: PDF (printable report) ---------------- */
+  function reportHtml(sections, scope) {
+    var scopeLabel = scope === "ALL" ? "All Stores" : storeName(scope);
+    var html = '<div class="rep">' +
+      '<div class="rep-head"><div class="rep-title">Grand Operation — Ship 2 Grow</div>' +
+      '<div class="rep-sub">Export Report</div>' +
+      '<div class="rep-meta">Store: <b>' + esc(scopeLabel) + "</b> · Generated on " + fmtDate(todayStr()) +
+      " · By " + esc(state.user.email) + " (" + roleLabel(state.user.role) + ") · All records</div></div>";
+    sections.forEach(function (s) {
+      html += '<h4 class="rep-h">' + esc(s.title) + "</h4>";
+      if (s.aoa.length <= 1) { html += '<p class="rep-empty">No records.</p>'; return; }
+      html += '<table class="rep-table"><thead><tr>' +
+        s.aoa[0].map(function (h) { return "<th>" + esc(h) + "</th>"; }).join("") +
+        "</tr></thead><tbody>";
+      s.aoa.slice(1).forEach(function (row) {
+        html += "<tr" + (row[0] === "TOTAL" ? ' class="rep-total"' : "") + ">" + row.map(function (c, i) {
+          var v = (typeof c === "number" && s.money.indexOf(i) >= 0) ? fmtR(c) : c;
+          return "<td>" + esc(v == null ? "" : v) + "</td>";
+        }).join("") + "</tr>";
+      });
+      html += "</tbody></table>";
+    });
+    html += '<div class="rep-foot">Grand Operation — Ship 2 Grow · Generated from the Grand Operation app</div></div>';
+    return html;
   }
 
   /* ---------------- boot ---------------- */

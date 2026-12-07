@@ -173,3 +173,72 @@ td.left-neg{color:var(--red); font-weight:800}
 .mut{color:var(--muted)} .small{font-size:12.5px}
 .mt{margin-top:12px} .mb{margin-bottom:12px}
 .receipt-img{max-width:100%; border-radius:12px; margin-top:8px}
+
+/* ---------- Receipt photo ---------- */
+.photo-box{border:1.5px dashed #c7d2fe; background:#fafaff; border-radius:14px; padding:12px}
+.photo-actions{display:flex; gap:8px}
+.photo-actions .btn{flex:1}
+.photo-preview{width:100%; max-height:240px; object-fit:contain; display:block;
+  background:#eef2ff; border-radius:12px; margin-bottom:10px; cursor:pointer}
+.photo-help{font-size:12px; color:var(--muted); margin:9px 2px 0; line-height:1.45}
+.receipt-thumb{width:64px; height:64px; object-fit:cover; border-radius:10px; margin-top:8px;
+  display:block; cursor:pointer; border:1.5px solid #e2e4f0; background:#eef2ff}
+.receipt-thumb:active{transform:scale(.96)}
+.lightbox{position:fixed; inset:0; z-index:80; background:rgba(15,10,30,.93);
+  display:flex; align-items:center; justify-content:center; animation:fadeIn .18s ease both}
+.lightbox img{max-width:94vw; max-height:88vh; border-radius:10px;
+  box-shadow:0 20px 60px rgba(0,0,0,.5); object-fit:contain}
+.lightbox-x{position:absolute; top:calc(14px + env(safe-area-inset-top)); right:14px;
+  border:1px solid rgba(255,255,255,.4); background:rgba(255,255,255,.16); color:#fff;
+  width:38px; height:38px; border-radius:50%; font-size:16px; font-weight:800; z-index:1}
+.lightbox-x:active{transform:scale(.94)}
+
+/* ---------- Export modal ---------- */
+.modal-overlay{position:fixed; inset:0; z-index:60; background:rgba(30,27,46,.55);
+  display:flex; align-items:flex-end; justify-content:center; animation:fadeIn .18s ease both}
+@keyframes fadeIn{from{opacity:0} to{opacity:1}}
+.modal-card{background:#fff; width:100%; max-width:520px; max-height:88vh; overflow-y:auto;
+  border-radius:20px 20px 0 0; padding:18px 16px 20px; animation:slideUp .25s ease both;
+  box-shadow:0 -10px 40px rgba(0,0,0,.25)}
+@media(min-width:560px){
+  .modal-overlay{align-items:center; padding:18px}
+  .modal-card{border-radius:20px}
+}
+.modal-head{display:flex; align-items:center; justify-content:space-between; margin-bottom:4px}
+.modal-head h3{font-size:17px}
+.modal-x{border:none; background:#eef2ff; color:var(--deep); width:34px; height:34px;
+  border-radius:50%; font-size:15px; font-weight:800; flex:0 0 auto}
+.modal-x:active{transform:scale(.94)}
+.exp-check{display:flex; align-items:center; gap:10px; padding:10px 12px; cursor:pointer;
+  border:1.5px solid #e2e4f0; border-radius:11px; margin-bottom:8px;
+  font-weight:600; font-size:14.5px; background:#fafaff}
+.exp-check input{width:19px; height:19px; accent-color:var(--indigo); flex:0 0 auto}
+.exp-check .cnt{margin-left:auto; font-size:12px; color:var(--muted); font-weight:700; white-space:nowrap}
+.exp-check.all{background:#eef2ff; border-color:#c7d2fe}
+.exp-check.off{opacity:.45; cursor:not-allowed}
+
+/* ---------- Print report (PDF export) ---------- */
+#printReport{display:none}
+@media print{
+  @page{margin:12mm}
+  body{background:#fff}
+  #app,#toast{display:none !important}
+  #printReport{display:block !important}
+  .rep{font-family:"Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif; color:#111; font-size:12px}
+  .rep-head{border-bottom:3px solid #4c1d95; padding-bottom:10px; margin-bottom:6px}
+  .rep-title{font-size:22px; font-weight:800; color:#4c1d95}
+  .rep-sub{font-size:13px; font-weight:700; letter-spacing:1.4px; text-transform:uppercase; color:#555; margin-top:2px}
+  .rep-meta{font-size:11.5px; color:#444; margin-top:6px}
+  .rep-h{font-size:14.5px; font-weight:800; color:#4c1d95; margin:18px 0 6px;
+    border-bottom:1.5px solid #ddd6fe; padding-bottom:3px}
+  table.rep-table{width:100%; border-collapse:collapse; font-size:11px; margin-bottom:6px}
+  table.rep-table th{background:#4c1d95; color:#fff; text-align:left; padding:6px 7px; font-size:10.5px;
+    letter-spacing:.4px; -webkit-print-color-adjust:exact; print-color-adjust:exact}
+  table.rep-table td{padding:5px 7px; border-bottom:1px solid #e5e7eb; vertical-align:top;
+    white-space:pre-line; word-break:break-word}
+  table.rep-table tr.rep-total td{font-weight:800; border-top:2px solid #4c1d95; background:#f5f3ff;
+    -webkit-print-color-adjust:exact; print-color-adjust:exact}
+  .rep-empty{color:#666; font-size:11.5px; margin:2px 0 8px}
+  .rep-foot{margin-top:20px; padding-top:8px; border-top:1px solid #ddd;
+    font-size:10.5px; color:#777; text-align:center}
+}
