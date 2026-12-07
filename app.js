@@ -137,6 +137,44 @@
     return myStoreId() === storeId;
   }
 
+  /* ---------------- store picker (button group) ----------------
+     Replaces native <select> dropdowns for choosing a store:
+     each store is a tappable button; the selected one is filled
+     with the purple gradient. Values live in pickerVals keyed by
+     picker id and are (re)initialised every time a view renders
+     its picker, so existing handlers just call pickVal(id). */
+  var pickerVals = {};
+  function storePickHtml(id, stores, selectedId, opts) {
+    opts = opts || {};
+    if (selectedId == null) selectedId = stores.length ? stores[0].id : selectedId;
+    pickerVals[id] = selectedId;
+    var btns = "";
+    if (opts.includeAll) {
+      btns += '<button type="button" class="spick-btn' + (selectedId === "ALL" ? " on" : "") +
+        '" data-pick="' + id + '" data-val="ALL">' + esc(opts.allLabel || "All Stores") + "</button>";
+    }
+    btns += stores.map(function (s) {
+      return '<button type="button" class="spick-btn' + (s.id === selectedId ? " on" : "") +
+        '" data-pick="' + id + '" data-val="' + s.id + '" title="' + esc(s.name) + '">' + esc(s.name) + "</button>";
+    }).join("");
+    return '<div class="store-pick" id="pk-' + id + '">' + btns + "</div>";
+  }
+  function pickVal(id) { return pickerVals[id]; }
+  function bindStorePicker(id, onChange) {
+    var box = document.getElementById("pk-" + id);
+    if (!box) return;
+    box.querySelectorAll("[data-pick]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var v = b.getAttribute("data-val");
+        pickerVals[id] = v;
+        box.querySelectorAll("[data-pick]").forEach(function (x) {
+          x.classList.toggle("on", x === b);
+        });
+        if (onChange) onChange(v);
+      });
+    });
+  }
+
   /* ---------------- auth ---------------- */
   function login(email, pin) {
     email = String(email || "").trim().toLowerCase();
@@ -318,8 +356,8 @@
       if (f.storeId === sid) rows.push({ date: f.date, ts: f.createdAt, kind: "Funds Added", amt: +f.amount, sub: "By " + f.byEmail });
     });
     d.purchases.forEach(function (p) {
-      if (p.storeId === sid) rows.push({ date: p.date, ts: p.createdAt, kind: "Purchase · " + p.billNo, amt: -(+p.total), sub: itemsSummary(p) + " · Supplier " + p.supplier + " · by " + p.buyerEmail, pid: p.id, photo: p.receiptPhoto });
-      if (p.forStoreId === sid && p.storeId !== sid) rows.push({ date: p.date, ts: p.createdAt, kind: "Stock Received · " + p.billNo, amt: 0, sub: itemsSummary(p) + " · bought by " + storeName(p.storeId), pid: p.id, photo: p.receiptPhoto });
+      if (p.storeId === sid) rows.push({ date: p.date, ts: p.createdAt, kind: "Purchase · " + p.billNo, amt: -(+p.total), sub: itemsSummary(p) + " · Supplier " + p.supplier + " · by " + p.buyerEmail, pid: p.id, photo: p.receiptPhoto, purchase: p });
+      if (p.forStoreId === sid && p.storeId !== sid) rows.push({ date: p.date, ts: p.createdAt, kind: "Stock Received · " + p.billNo, amt: 0, sub: itemsSummary(p) + " · bought by " + storeName(p.storeId), pid: p.id, photo: p.receiptPhoto, purchase: p });
     });
     d.transfers.forEach(function (t) {
       if (t.status !== "Approved") return;
@@ -347,6 +385,7 @@
       '<div class="section-title">Full History</div>';
     if (!rows.length) html += '<div class="empty"><span class="big">🗒️</span>No transactions yet.</div>';
     html += rows.map(function (r) {
+      if (r.purchase) return purchaseHistoryCard(r);
       return '<div class="list-row"><div class="lr-top"><span class="lr-title">' + esc(r.kind) + "</span>" +
         (r.amt ? '<span class="lr-amt ' + (r.amt > 0 ? "pos" : "neg") + '">' + (r.amt > 0 ? "+" : "−") + " " + fmtR(Math.abs(r.amt)) + "</span>" : "") +
         '</div><div class="lr-sub">' + esc(r.sub) + " · " + fmtDate(r.date) + "</div>" +
@@ -367,19 +406,16 @@
   /* ---------------- funds ---------------- */
   function fundsView() {
     var d = db();
-    var storeOpts = d.stores.map(function (s) {
-      return '<option value="' + s.id + '">' + esc(s.name) + "</option>";
-    }).join("");
     var funds = d.funds.slice().sort(function (a, b) { return String(b.createdAt).localeCompare(String(a.createdAt)); });
     var html = '<div class="view"><div class="card"><h3>💰 Add Funds to a Store</h3>' +
-      '<label class="flabel">Store</label><select class="finput" id="fdStore">' + storeOpts + "</select>" +
+      '<label class="flabel">Store</label>' + storePickHtml("fdStore", d.stores, d.stores[0].id) +
       '<div id="fdBal" class="mt"></div>' +
       '<label class="flabel">Amount (R)</label><input class="finput" id="fdAmount" type="number" min="1" placeholder="e.g. 5000">' +
       '<label class="flabel">Date</label><input class="finput" id="fdDate" type="date" value="' + todayStr() + '">' +
       '<div class="btn-row"><button class="btn" id="fdAdd">Add Funds</button></div></div>';
     html += '<div class="card"><h3>🔁 Direct Transfer (Owner)</h3>' +
-      '<label class="flabel">From Store</label><select class="finput" id="dtFrom">' + storeOpts + "</select>" +
-      '<label class="flabel">To Store</label><select class="finput" id="dtTo">' + storeOpts + "</select>" +
+      '<label class="flabel">From Store</label>' + storePickHtml("dtFrom", d.stores, d.stores[0].id) +
+      '<label class="flabel">To Store</label>' + storePickHtml("dtTo", d.stores, d.stores[0].id) +
       '<label class="flabel">Amount (R)</label><input class="finput" id="dtAmount" type="number" min="1" placeholder="e.g. 2000">' +
       '<div id="dtErr"></div>' +
       '<div class="btn-row"><button class="btn secondary" id="dtGo">Transfer Now</button></div></div>';
@@ -393,21 +429,22 @@
     return html + "</div>";
   }
   function bindFunds() {
-    var sel = $("#fdStore"), bal = $("#fdBal");
+    var bal = $("#fdBal");
     function showBal() {
-      var st = D.computeStoreStats(db(), sel.value);
+      var st = D.computeStoreStats(db(), pickVal("fdStore"));
       if (st) bal.innerHTML = '<div class="kv"><span class="mut">Available Balance</span><b>' + fmtR(st.balance) + '</b></div>' +
         '<div class="kv"><span class="owes">Owes ' + fmtR(st.owes) + '</span><span class="gets">Gets ' + fmtR(st.gets) + "</span></div>";
     }
-    sel.addEventListener("change", showBal); showBal();
+    bindStorePicker("fdStore", showBal); showBal();
+    bindStorePicker("dtFrom"); bindStorePicker("dtTo");
     $("#fdAdd").addEventListener("click", function () {
       var amt = parseFloat($("#fdAmount").value);
       if (!amt || amt <= 0) { toast("Please enter a valid amount"); return; }
-      D.add("funds", { date: $("#fdDate").value || todayStr(), storeId: sel.value, amount: amt, byEmail: state.user.email })
+      D.add("funds", { date: $("#fdDate").value || todayStr(), storeId: pickVal("fdStore"), amount: amt, byEmail: state.user.email })
         .then(function () { toast("Funds added ✔"); render(); });
     });
     $("#dtGo").addEventListener("click", function () {
-      var from = $("#dtFrom").value, to = $("#dtTo").value, amt = parseFloat($("#dtAmount").value);
+      var from = pickVal("dtFrom"), to = pickVal("dtTo"), amt = parseFloat($("#dtAmount").value);
       if (from === to) { $("#dtErr").innerHTML = '<div class="err">From and To store cannot be the same.</div>'; return; }
       if (!amt || amt <= 0) { $("#dtErr").innerHTML = '<div class="err">Please enter a valid amount.</div>'; return; }
       D.add("transfers", { date: todayStr(), fromStoreId: from, toStoreId: to, amount: amt,
@@ -421,12 +458,6 @@
     var d = db();
     var payingId = isOwner() ? (state.pfStore || d.stores[0].id) : myStoreId();
     var st = D.computeStoreStats(d, payingId);
-    var storeOpts = d.stores.map(function (s) {
-      return '<option value="' + s.id + '"' + (s.id === payingId ? " selected" : "") + ">" + esc(s.name) + "</option>";
-    }).join("");
-    var forOpts = d.stores.map(function (s) {
-      return '<option value="' + s.id + '"' + (s.id === (state.pfFor || payingId) ? " selected" : "") + ">" + esc(s.name) + "</option>";
-    }).join("");
     var supOpts = d.suppliers.map(function (s) {
       return '<option value="' + esc(s.name) + '"' + (s.name === state.pfSupplier ? " selected" : "") + ">" + esc(s.name) + "</option>";
     }).join("");
@@ -446,10 +477,10 @@
         '<span class="owes">Owes ' + fmtR(st.owes) + '</span> <span class="gets">Gets ' + fmtR(st.gets) + "</span></span></span></button>" : "") +
       '<div class="card"><h3>🧾 Save Bill — New Purchase</h3>' +
       '<label class="flabel">Paying Store (payment cuts from here)</label>' +
-      (isOwner() ? '<select class="finput" id="pfStore">' + storeOpts + "</select>"
+      (isOwner() ? storePickHtml("pfStore", d.stores, payingId)
                  : '<input class="finput" value="' + esc(storeName(payingId)) + '" disabled>') +
       '<label class="flabel">Date</label><input class="finput" id="pfDate" type="date" value="' + (state.pfDate || todayStr()) + '">' +
-      '<label class="flabel">Bought For Store (stock goes here)</label><select class="finput" id="pfFor">' + forOpts + "</select>" +
+      '<label class="flabel">Bought For Store (stock goes here)</label>' + storePickHtml("pfFor", d.stores, state.pfFor || payingId) +
       '<label class="flabel">Supplier (Shop)</label><div style="display:flex;gap:8px">' +
         '<select class="finput" id="pfSupplier" style="flex:1">' + supOpts + '</select>' +
         '<button class="btn secondary small" id="pfNewSup" type="button">+ New</button></div>' +
@@ -486,8 +517,8 @@
       var a = document.querySelector('.bi-amt[data-i="' + i + '"]');
       return { name: n ? n.value : it.name, qty: q ? q.value : it.qty, amount: a ? a.value : it.amount };
     });
-    var s = $("#pfStore"); if (s) state.pfStore = s.value;
-    var f = $("#pfFor"); if (f) state.pfFor = f.value;
+    if (document.getElementById("pk-pfStore")) state.pfStore = pickerVals.pfStore;
+    if (document.getElementById("pk-pfFor")) state.pfFor = pickerVals.pfFor;
     var sup = $("#pfSupplier"); if (sup) state.pfSupplier = sup.value;
     var dt = $("#pfDate"); if (dt) state.pfDate = dt.value;
     var nt = $("#pfNotes"); if (nt) state.pfNotes = nt.value;
@@ -518,10 +549,8 @@
     if (add) add.addEventListener("click", function () {
       readBillForm(); state.billItems.push({ name: "", qty: "", amount: "" }); render();
     });
-    var st = $("#pfStore");
-    if (st) st.addEventListener("change", function () { readBillForm(); render(); });
-    var fr = $("#pfFor");
-    if (fr) fr.addEventListener("change", function () { readBillForm(); });
+    bindStorePicker("pfStore", function () { readBillForm(); render(); });
+    bindStorePicker("pfFor", function () { readBillForm(); });
     var sup = $("#pfSupplier");
     if (sup) sup.addEventListener("change", function () { readBillForm(); });
     document.querySelectorAll("#pfPayToggle button").forEach(function (b) {
@@ -629,17 +658,68 @@
     html += list.map(function (p) { return purchaseRow(p); }).join("");
     return html + "</div>";
   }
+  /* ---------------- purchase card (shared layout) ---------------- */
+  function emailShort(email) {
+    if (!email) return "—";
+    var at = String(email).indexOf("@");
+    return at > 0 ? String(email).slice(0, at) : String(email);
+  }
+  function purchaseTitle(p) {
+    var items = p.items || [];
+    if (items.length <= 1) return itemsSummary(p) || "Purchase";
+    return "🧾 Bill · " + items.length + " items";
+  }
+  function purchaseItemsHtml(p) {
+    var items = p.items || [];
+    if (items.length <= 1) return "";
+    return '<div class="pcard-items">' + items.map(function (i) {
+      return '<div class="pitem"><span>' + esc(i.name) + " × " + esc(i.qty) + '</span><span>' + fmtR(i.amount) + "</span></div>";
+    }).join("") + "</div>";
+  }
+  function purchaseGridHtml(p) {
+    function cell(label, valueHtml) {
+      return '<div class="pcell"><span class="plabel">' + label + '</span><span class="pval">' + valueHtml + "</span></div>";
+    }
+    var cells = cell("Store", esc(storeName(p.forStoreId || p.storeId)));
+    if (p.forStoreId && p.forStoreId !== p.storeId) cells += cell("Paid From", esc(storeName(p.storeId)));
+    cells += cell("Supplier", esc(p.supplier || "—"));
+    cells += cell("Date", esc(fmtDate(p.date)));
+    cells += cell("Payment", esc(p.paymentMode || "—"));
+    cells += cell("Bill No", esc(p.billNo || "—"));
+    cells += cell("Bought By", '<span title="' + esc(p.buyerEmail || "") + '">' + esc(emailShort(p.buyerEmail)) + "</span>");
+    if (p.receiptPhoto) {
+      cells += '<div class="pcell"><span class="plabel">Receipt</span><span class="pval">' +
+        '<img class="receipt-thumb" data-photo-pid="' + p.id + '" src="' + p.receiptPhoto + '" alt="Receipt photo — tap to view">' +
+        "</span></div>";
+    }
+    return '<div class="pgrid">' + cells + "</div>";
+  }
+  function purchaseStatusBadge(p) {
+    return '<span class="badge ' + (p.status === "In Stock" ? "instock" : "grey") + '">' + esc(p.status) + "</span>";
+  }
+  // Compact purchase card used inside a store's Full History — same
+  // labelled-grid treatment as the Purchases list card.
+  function purchaseHistoryCard(r) {
+    var p = r.purchase;
+    var isReceived = String(r.kind).indexOf("Stock Received") === 0;
+    return '<div class="list-row pcard">' +
+      '<div class="pcard-top"><span class="pcard-title">' + esc(purchaseTitle(p)) + "</span>" +
+      (r.amt ? '<span class="lr-amt ' + (r.amt > 0 ? "pos" : "neg") + '">' + (r.amt > 0 ? "+" : "−") + " " + fmtR(Math.abs(r.amt)) + "</span>" : "") +
+      "</div>" +
+      purchaseItemsHtml(p) +
+      '<div class="pcard-meta"><span class="badge ' + (isReceived ? "purple" : "grey") + '">' + (isReceived ? "Stock Received" : "Purchase") + "</span> " + purchaseStatusBadge(p) + "</div>" +
+      purchaseGridHtml(p) +
+      "</div>";
+  }
   function purchaseRow(p) {
     var mine = isOwner() || p.storeId === myStoreId();
-    var html = '<div class="list-row"><div class="lr-top"><span class="lr-title">' + esc(itemsSummary(p) || "Purchase") + '</span>' +
-      '<span class="lr-amt">' + fmtR(p.total) + "</span></div>" +
-      '<div class="lr-sub">' +
-      esc(storeName(p.storeId)) + (p.forStoreId !== p.storeId ? " → for " + esc(storeName(p.forStoreId)) : "") +
-      " · " + esc(p.supplier) + " · " + fmtDate(p.date) + " · " + esc(p.paymentMode) +
-      "\nBill " + esc(p.billNo) + " · by " + esc(p.buyerEmail) +
-      (p.notes ? "\n📝 " + esc(p.notes) : "") + "</div>" +
-      '<div class="mt"><span class="badge ' + (p.status === "In Stock" ? "instock" : "grey") + '">' + esc(p.status) + "</span></div>" +
-      (p.receiptPhoto ? '<img class="receipt-thumb" data-photo-pid="' + p.id + '" src="' + p.receiptPhoto + '" alt="Receipt photo — tap to view">' : "");
+    var html = '<div class="list-row pcard">' +
+      '<div class="pcard-top"><span class="pcard-title">' + esc(purchaseTitle(p)) + '</span>' +
+      '<span class="pcard-amt">' + fmtR(p.total) + "</span></div>" +
+      purchaseItemsHtml(p) +
+      '<div class="pcard-meta">' + purchaseStatusBadge(p) + "</div>" +
+      purchaseGridHtml(p) +
+      (p.notes ? '<div class="pcard-notes">📝 ' + esc(p.notes) + "</div>" : "");
     if (isOwner()) {
       html += '<div class="btn-row"><button class="btn secondary small" data-pstatus="' + p.id + '">Change Status</button>' +
         '<button class="btn red small" data-pdel="' + p.id + '">Delete</button></div>';
@@ -724,13 +804,12 @@
   function transferView() {
     var d = db(), sid = myStoreId();
     var others = d.stores.filter(function (s) { return s.id !== sid; });
-    var opts = others.map(function (s) { return '<option value="' + s.id + '">' + esc(s.name) + "</option>"; }).join("");
     var myTr = d.transfers.filter(function (t) { return t.fromStoreId === sid || t.toStoreId === sid; })
       .sort(function (a, b) { return String(b.createdAt).localeCompare(String(a.createdAt)); });
     var html = '<div class="view"><div class="card"><h3>🔁 Request a Transfer</h3>' +
       '<p class="small mut">Money moves only after the owner approves your request.</p>' +
       '<label class="flabel">From</label><input class="finput" value="' + esc(storeName(sid)) + '" disabled>' +
-      '<label class="flabel">To Store</label><select class="finput" id="trTo">' + opts + "</select>" +
+      '<label class="flabel">To Store</label>' + storePickHtml("trTo", others, others.length ? others[0].id : null) +
       '<label class="flabel">Amount (R)</label><input class="finput" id="trAmount" type="number" min="1" placeholder="e.g. 1500">' +
       '<div id="trErr"></div>' +
       '<div class="btn-row"><button class="btn" id="trSend">Send Request</button></div></div>' +
@@ -749,8 +828,9 @@
     return s === "Approved" ? "approved" : s === "Rejected" ? "rejected" : s === "Settled" ? "settled" : "pending";
   }
   function bindTransfer() {
+    bindStorePicker("trTo");
     $("#trSend").addEventListener("click", function () {
-      var to = $("#trTo").value, amt = parseFloat($("#trAmount").value);
+      var to = pickVal("trTo"), amt = parseFloat($("#trAmount").value);
       if (to === myStoreId()) { $("#trErr").innerHTML = '<div class="err">You cannot transfer to your own store.</div>'; return; }
       if (!amt || amt <= 0) { $("#trErr").innerHTML = '<div class="err">Please enter a valid amount.</div>'; return; }
       D.add("requests", {
@@ -864,9 +944,6 @@
   function duesView() {
     var d = db();
     var filter = state.dueStoreId;
-    var storeOpts = '<option value="ALL">All Stores</option>' + d.stores.map(function (s) {
-      return '<option value="' + s.id + '"' + (filter === s.id ? " selected" : "") + ">" + esc(s.name) + "</option>";
-    }).join("");
     var list = d.dues.filter(function (du) {
       if (!isOwner() && !isStock()) return du.debtorStoreId === myStoreId() || du.creditorStoreId === myStoreId();
       if (filter !== "ALL") return du.debtorStoreId === filter || du.creditorStoreId === filter;
@@ -874,13 +951,11 @@
     }).sort(function (a, b) { return String(b.createdAt).localeCompare(String(a.createdAt)); });
 
     var html = '<div class="view">';
-    if (isOwner()) html += '<div class="filter-row"><select class="finput" id="duFilter">' + storeOpts + "</select></div>";
+    if (isOwner()) html += '<div class="mb">' + storePickHtml("duFilter", d.stores, filter, { includeAll: true, allLabel: "All Stores" }) + "</div>";
     if (isOwner()) {
       html += '<div class="card"><h3>🤝 Add a Due Manually</h3>' +
-        '<label class="flabel">Store That Owes (Debtor)</label><select class="finput" id="duDebtor">' +
-          d.stores.map(function (s) { return '<option value="' + s.id + '">' + esc(s.name) + "</option>"; }).join("") + "</select>" +
-        '<label class="flabel">Store Owed To (Creditor)</label><select class="finput" id="duCreditor">' +
-          d.stores.map(function (s) { return '<option value="' + s.id + '">' + esc(s.name) + "</option>"; }).join("") + "</select>" +
+        '<label class="flabel">Store That Owes (Debtor)</label>' + storePickHtml("duDebtor", d.stores, d.stores[0].id) +
+        '<label class="flabel">Store Owed To (Creditor)</label>' + storePickHtml("duCreditor", d.stores, d.stores[0].id) +
         '<label class="flabel">Item</label><input class="finput" id="duItem" placeholder="Item name">' +
         '<label class="flabel">Qty</label><input class="finput" id="duQty" type="number" min="0" placeholder="Qty">' +
         '<label class="flabel">Amount (R)</label><input class="finput" id="duAmount" type="number" min="1" placeholder="Amount">' +
@@ -902,11 +977,11 @@
     return html + "</div>";
   }
   function bindDues() {
-    var f = $("#duFilter");
-    if (f) f.addEventListener("change", function () { state.dueStoreId = f.value; render(); });
+    bindStorePicker("duFilter", function (v) { state.dueStoreId = v; render(); });
+    bindStorePicker("duDebtor"); bindStorePicker("duCreditor");
     var add = $("#duAdd");
     if (add) add.addEventListener("click", function () {
-      var deb = $("#duDebtor").value, cre = $("#duCreditor").value;
+      var deb = pickVal("duDebtor"), cre = pickVal("duCreditor");
       var amt = parseFloat($("#duAmount").value);
       if (deb === cre) { $("#duErr").innerHTML = '<div class="err">Debtor and creditor cannot be the same store.</div>'; return; }
       if (!amt || amt <= 0 || !$("#duItem").value.trim()) { $("#duErr").innerHTML = '<div class="err">Fill item and a valid amount.</div>'; return; }
@@ -959,17 +1034,14 @@
     var chipHtml = chips.map(function (id) {
       var count = id === "ALL" ? d.boxes.length : d.boxes.filter(function (b) { return b.storeId === id; }).length;
       var label = id === "ALL" ? "All" : storeName(id);
-      return '<button class="btn small ' + (filter === id ? "" : "secondary") + '" data-boxfilter="' + id + '">' +
-        esc(label) + " (" + count + ")</button>";
-    }).join("");
-    var storeOpts = d.stores.map(function (s) {
-      return '<option value="' + s.id + '"' + (state.bxStore === s.id ? " selected" : "") + ">" + esc(s.name) + "</option>";
+      return '<button type="button" class="spick-btn' + (filter === id ? " on" : "") + '" data-boxfilter="' + id + '">' +
+        esc(label) + ' <span class="spick-count">(' + count + ")</span></button>";
     }).join("");
     var list = d.boxes.filter(function (b) { return filter === "ALL" || b.storeId === filter; })
       .sort(function (a, b) { return String(b.createdAt).localeCompare(String(a.createdAt)); });
 
     var html = '<div class="view"><div class="card"><h3>🧰 Pack a Box</h3>' +
-      '<label class="flabel">Store</label><select class="finput" id="bxStore">' + storeOpts + "</select>" +
+      '<label class="flabel">Store</label>' + storePickHtml("bxStore", d.stores, state.bxStore || d.stores[0].id) +
       '<label class="flabel">Box No</label><input class="finput" id="bxNo" placeholder="e.g. B14">' +
       '<label class="flabel">Weight (KG)</label><input class="finput" id="bxWeight" type="number" min="0" step="0.1" placeholder="e.g. 12.5">' +
       '<label class="flabel">Dimensions (cm) — L × W × H</label>' +
@@ -983,7 +1055,7 @@
       '<div id="bxWarn"></div>' +
       '<div class="btn-row"><button class="btn" id="bxSave">Save Box</button></div></div>' +
       '<div class="section-title">Packed Boxes</div>' +
-      '<div class="btn-row" style="margin-bottom:12px">' + chipHtml + "</div>";
+      '<div class="store-pick" style="margin-bottom:12px">' + chipHtml + "</div>";
     if (!list.length) html += '<div class="empty"><span class="big">🧰</span>No boxes packed yet.</div>';
     html += list.map(function (b) {
       var label = b.boxNo ? "Box " + b.boxNo : "Box · " + fmtDate(b.date);
@@ -1011,13 +1083,12 @@
         D.remove("boxes", b.getAttribute("data-boxdel")).then(function () { toast("Box deleted"); render(); });
       });
     });
-    var storeSel = $("#bxStore");
-    if (storeSel) storeSel.addEventListener("change", function () { state.bxStore = storeSel.value; state.boxWarn = null; });
+    bindStorePicker("bxStore", function (v) { state.bxStore = v; state.boxWarn = null; });
     $("#bxSave").addEventListener("click", function () {
       var rec = {
         date: $("#bxDate").value || todayStr(),
         boxNo: $("#bxNo").value.trim(),
-        storeId: storeSel.value,
+        storeId: pickVal("bxStore"),
         weightKg: parseFloat($("#bxWeight").value) || 0,
         length: parseFloat($("#bxL").value) || 0,
         width: parseFloat($("#bxW").value) || 0,
@@ -1058,11 +1129,9 @@
   function stockView() {
     var d = db();
     var sid = state.stockStoreId || (isOwner() || isStock() ? d.stores[0].id : myStoreId());
-    var opts = d.stores.filter(function (s) { return canSeeStore(s.id); }).map(function (s) {
-      return '<option value="' + s.id + '"' + (sid === s.id ? " selected" : "") + ">" + esc(s.name) + "</option>";
-    }).join("");
+    var visible = d.stores.filter(function (s) { return canSeeStore(s.id); });
     var rows = D.computeStock(d, sid);
-    var html = '<div class="view"><div class="filter-row"><select class="finput" id="skStore">' + opts + "</select></div>" +
+    var html = '<div class="view"><div class="mb">' + storePickHtml("skStore", visible, sid) + "</div>" +
       '<div class="card"><h3>📦 Stock — ' + esc(storeName(sid)) + "</h3>";
     if (!rows.length) html += '<div class="empty">No items yet. Stock appears here from purchases and packed boxes.</div>';
     else {
@@ -1077,8 +1146,7 @@
     return html + "</div></div>";
   }
   function bindStock() {
-    var s = $("#skStore");
-    if (s) s.addEventListener("change", function () { state.stockStoreId = s.value; render(); });
+    bindStorePicker("skStore", function (v) { state.stockStoreId = v; render(); });
   }
 
   /* ---------------- owner settings / stores ---------------- */
@@ -1087,9 +1155,6 @@
     var settings = d.settings || {};
     var userOpts = d.users.map(function (u) {
       return '<option value="' + esc(u.email) + '">' + esc(u.email) + " (" + esc(roleLabel(u.role)) + ")</option>";
-    }).join("");
-    var storeOpts = d.stores.map(function (s) {
-      return '<option value="' + s.id + '">' + esc(s.name) + "</option>";
     }).join("");
     var html = '<div class="view">' +
       '<div class="card"><h3>🏪 Add New Store</h3>' +
@@ -1106,7 +1171,7 @@
       '<div class="btn-row"><button class="btn" id="pinSave">Save PIN</button></div></div>' +
 
       '<div class="card"><h3>📱 Update Store WhatsApp</h3>' +
-      '<label class="flabel">Store</label><select class="finput" id="waStore">' + storeOpts + "</select>" +
+      '<label class="flabel">Store</label>' + storePickHtml("waStore", d.stores, d.stores[0].id) +
       '<label class="flabel">WhatsApp Number</label><input class="finput" id="waNum" placeholder="e.g. 27821234567">' +
       '<div class="btn-row"><button class="btn" id="waSave">Save Number</button></div></div>' +
 
@@ -1147,8 +1212,9 @@
       if (!u) { toast("User not found"); return; }
       D.update("users", u.id, { pin: pin }).then(function () { toast("PIN updated for " + email + " ✔"); render(); });
     });
+    bindStorePicker("waStore");
     $("#waSave").addEventListener("click", function () {
-      D.update("stores", $("#waStore").value, { whatsapp: $("#waNum").value.trim() })
+      D.update("stores", pickVal("waStore"), { whatsapp: $("#waNum").value.trim() })
         .then(function () { toast("WhatsApp number saved ✔"); render(); });
     });
     $("#spSave").addEventListener("click", function () {
@@ -1315,11 +1381,8 @@
     var exp = state.exp, d = db();
     var storePart;
     if (isOwner() || isStock()) {
-      var opts = '<option value="ALL"' + (exp.storeId === "ALL" ? " selected" : "") + ">🌍 All Stores</option>" +
-        d.stores.map(function (s) {
-          return '<option value="' + s.id + '"' + (exp.storeId === s.id ? " selected" : "") + ">" + esc(s.name) + "</option>";
-        }).join("");
-      storePart = '<label class="flabel">Store</label><select class="finput" id="expStore">' + opts + "</select>";
+      storePart = '<label class="flabel">Store</label>' +
+        storePickHtml("expStore", d.stores, exp.storeId, { includeAll: true, allLabel: "🌍 All Stores" });
     } else {
       storePart = '<label class="flabel">Store</label><input class="finput" value="' + esc(storeName(myStoreId())) + '" disabled>';
     }
@@ -1363,12 +1426,11 @@
     $("#expClose").addEventListener("click", closeExportModal);
     $("#expCancel").addEventListener("click", closeExportModal);
     overlay.addEventListener("click", function (e) { if (e.target === overlay) closeExportModal(); });
-    var storeSel = $("#expStore");
-    if (storeSel) storeSel.addEventListener("change", function () {
+    bindStorePicker("expStore", function (v) {
       document.querySelectorAll("[data-expsec]").forEach(function (b) {
         state.exp.sel[b.getAttribute("data-expsec")] = b.checked;
       });
-      state.exp.storeId = storeSel.value;
+      state.exp.storeId = v;
       render(); // refresh record counts for the newly chosen store
     });
     document.querySelectorAll("[data-expsec]").forEach(function (b) {
