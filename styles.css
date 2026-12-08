@@ -295,6 +295,13 @@ td.left-neg{color:var(--red); font-weight:800}
   padding:6px 0; border-bottom:1px dashed #c7d2fe; font-size:13.5px; font-weight:600}
 .draft-row:last-child{border-bottom:none; padding-bottom:0}
 .draft-x{width:30px; height:30px; flex:0 0 auto; font-size:13px}
+.flow-totals{display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin:0 0 12px;
+  background:#fafaff; border:1px solid #eef0fa; border-radius:12px; padding:11px 12px}
+.ft-lab{display:block; font-size:10.5px; font-weight:700; letter-spacing:1px;
+  color:var(--muted); text-transform:uppercase}
+.ft-val{display:block; font-size:15.5px; font-weight:800; margin-top:2px; white-space:nowrap}
+@media (max-width:480px){.flow-totals{grid-template-columns:1fr 1fr}}
+.courier-card h3{margin-bottom:8px}
 
 /* ---------- Print report (PDF export) ---------- */
 #printReport{display:none}

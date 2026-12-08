@@ -25,6 +25,7 @@
     boxWarn: null,        // {items:[...]} pending box confirmation
     flowOpenId: null,     // flow (waybill) whose detail is open in the Boxes tab
     flowJustMade: null,   // id of the most recently completed flow (highlighted in the list)
+    courierPanel: null,   // flow id whose courier add/edit panel is open in the flow detail
     reqPanel: null,       // {type, coll, recordId, label}
     duePanel: null,       // id of the due whose Record Return panel is open
     exportOpen: false,    // export/download modal visibility
@@ -388,7 +389,7 @@
   function bindShell() {
     document.querySelectorAll("[data-nav]").forEach(function (b) {
       b.addEventListener("click", function () {
-        state.view = b.getAttribute("data-nav"); state.reqPanel = null; state.duePanel = null; state.flowOpenId = null; render();
+        state.view = b.getAttribute("data-nav"); state.reqPanel = null; state.duePanel = null; state.flowOpenId = null; state.courierPanel = null; render();
         window.scrollTo(0, 0);
       });
     });
@@ -515,6 +516,7 @@
       '<div class="kv"><span class="mut">Funds Added</span><b class="pos">+ ' + fmtR(st.fundsAdded) + '</b></div>' +
       '<div class="kv"><span class="mut">Transfers In / Out</span><b>' + fmtR(st.transfersIn) + " / " + fmtR(st.transfersOut) + '</b></div>' +
       '<div class="kv"><span class="mut">Purchases</span><b class="neg">− ' + fmtR(st.purchases) + '</b></div>' +
+      '<div class="kv"><span class="mut">Courier Paid (Waybills)</span><b>' + fmtR(storeCourierTotal(st.store.id)) + '</b></div>' +
       '<div class="kv"><span class="mut">Balance</span><b style="font-size:17px">' + fmtR(st.balance) + '</b></div>' +
       '<div class="kv"><span class="owes">Owes ' + fmtR(st.owes) + '</span><span class="gets">Gets ' + fmtR(st.gets) + '</span></div>' +
       "</div>" +
@@ -1312,6 +1314,31 @@
     return f ? flowLabel(f) : "";
   }
   function canFlow() { return isOwner() || isStock(); }
+  // Courier charge recorded on a flow (0 = not recorded yet).
+  function flowCourier(f) { return f && +f.courierAmount > 0 ? +f.courierAmount : 0; }
+  function canCourier() { return isOwner() || isStock(); }
+  // The store a flow belongs to: its stamped storeId, falling back
+  // to the store of its first box.
+  function flowStoreId(f) {
+    if (!f) return null;
+    if (f.storeId) return f.storeId;
+    var b = flowBoxes(f.id)[0];
+    return b ? b.storeId : null;
+  }
+  // Owner & stock see every flow; a manager only sees flows of
+  // their own store (stamped store, or any box inside is theirs).
+  function canSeeFlow(f) {
+    if (!f) return false;
+    if (isOwner() || isStock()) return true;
+    if (flowStoreId(f) === myStoreId()) return true;
+    return flowBoxes(f.id).some(function (b) { return b.storeId === myStoreId(); });
+  }
+  // Sum of courier charges over a store's completed flows.
+  function storeCourierTotal(storeId) {
+    return flowsArr().filter(function (f) {
+      return f.status === "done" && flowStoreId(f) === storeId;
+    }).reduce(function (a, f) { return a + flowCourier(f); }, 0);
+  }
   function fmtKg(n) { return String(Math.round((+n || 0) * 10) / 10); }
   function flowStats(boxes) {
     var weight = 0, items = 0, storeIds = [];
@@ -1356,6 +1383,7 @@
       '<span class="lr-amt">' + st.count + (st.count === 1 ? " box" : " boxes") + "</span></div>" +
       '<div class="lr-sub">' + esc(fmtDate(f.date)) + " · " + esc(stores) +
       "\n" + esc(fmtKg(st.weight)) + " kg total · " + st.items + " items" +
+      "\n🚚 Courier " + (flowCourier(f) > 0 ? esc(fmtR(flowCourier(f))) : "—") +
       "\nBy " + esc(f.createdBy || "") + "</div>" +
       '<div class="small mut" style="margin-top:6px">Tap to see the boxes inside →</div></div>';
   }
@@ -1393,6 +1421,39 @@
       "</div>";
   }
 
+  // "🚚 Courier" section of a completed flow's detail: shows the
+  // recorded charge (amount · date · by) or, for owner + stock, an
+  // Add/Edit panel (amount + calendar date defaulting to today).
+  function courierSectionHtml(f) {
+    var amt = flowCourier(f);
+    var editable = canCourier();
+    var open = editable && state.courierPanel === f.id;
+    var html = '<div class="card courier-card"><h3>🚚 Courier</h3>';
+    if (amt > 0) {
+      html += '<div class="kv"><span class="mut">Courier Paid</span><b>' + esc(fmtR(amt)) + "</b></div>" +
+        '<div class="kv"><span class="mut">Date</span><b>' + esc(fmtDate(f.courierDate)) + "</b></div>" +
+        '<div class="kv"><span class="mut">Recorded By</span><b title="' + esc(f.courierBy || "") + '">' +
+        esc(emailShort(f.courierBy)) + "</b></div>";
+    } else {
+      html += '<p class="small mut" style="margin:2px 0 4px">Courier: — not recorded for this waybill yet.</p>';
+    }
+    if (editable && !open) {
+      html += '<div class="btn-row"><button class="btn secondary small" id="crEdit">' +
+        (amt > 0 ? "✏️ Edit Courier" : "＋ Add Courier") + "</button></div>";
+    }
+    if (open) {
+      html += '<label class="flabel">Courier Amount (R)</label>' +
+        '<input class="finput" id="crAmount" type="number" min="0" step="any" placeholder="e.g. 450" value="' +
+        (amt > 0 ? esc(amt) : "") + '">' +
+        '<label class="flabel">Date</label>' +
+        '<input class="finput" id="crDate" type="date" value="' + esc(f.courierDate || todayStr()) + '">' +
+        '<div id="crErr"></div>' +
+        '<div class="btn-row"><button class="btn" id="crSave">Save Courier</button>' +
+        '<button class="btn secondary" id="crCancel">Cancel</button></div>';
+    }
+    return html + "</div>";
+  }
+
   function flowDetailView(f) {
     var boxes = flowBoxes(f.id);
     var st = flowStats(boxes);
@@ -1413,6 +1474,7 @@
       cell("Created By", '<span title="' + esc(f.createdBy || "") + '">' + esc(emailShort(f.createdBy)) + "</span>") +
       cell("Date", esc(fmtDate(f.date))) +
       "</div></div>" +
+      courierSectionHtml(f) +
       '<div class="section-title">Boxes in this Flow</div>';
     if (!boxes.length) html += '<div class="empty"><span class="big">🧰</span>No boxes in this flow.</div>';
     html += boxes.map(boxCardHtml).join("");
@@ -1450,13 +1512,17 @@
     var d = db();
     if (state.flowOpenId) {
       var openFlow = flowById(state.flowOpenId);
-      if (openFlow && openFlow.status === "done") return flowDetailView(openFlow);
+      if (openFlow && openFlow.status === "done" && canSeeFlow(openFlow)) return flowDetailView(openFlow);
       state.flowOpenId = null;
     }
     var dr = draftFlow();
     var building = !!(dr && canFlow());
-    var filter = state.boxStoreId;
-    var chips = ["ALL"].concat(d.stores.map(function (s) { return s.id; }));
+    // Owner & stock browse every store; a manager is locked to
+    // their own store — chips, box list and flows all follow this.
+    var filter = canFlow() ? state.boxStoreId : myStoreId();
+    var chips = canFlow()
+      ? ["ALL"].concat(d.stores.map(function (s) { return s.id; }))
+      : [myStoreId()];
     var chipHtml = chips.map(function (id) {
       var count = id === "ALL" ? d.boxes.length : d.boxes.filter(function (b) { return b.storeId === id; }).length;
       var label = id === "ALL" ? "All" : storeName(id);
@@ -1503,14 +1569,33 @@
 
     /* ----- Flows / Waybills section ----- */
     html += '<div class="section-title">🚚 Flows / Waybills</div>';
+    // Completed flows visible to this user, following the store
+    // filter chips below (a manager only ever sees their store).
+    var done = flowsArr().filter(function (f) { return f.status === "done" && canSeeFlow(f); })
+      .filter(function (f) {
+        if (filter === "ALL") return true;
+        if (flowStoreId(f) === filter) return true;
+        return flowBoxes(f.id).some(function (b) { return b.storeId === filter; });
+      })
+      .sort(function (a, b) { return String(b.createdAt).localeCompare(String(a.createdAt)); });
+    if (done.length) {
+      var tBoxes = 0, tWeight = 0, tCourier = 0;
+      done.forEach(function (f) {
+        var fst = flowStats(flowBoxes(f.id));
+        tBoxes += fst.count; tWeight += fst.weight; tCourier += flowCourier(f);
+      });
+      html += '<div class="flow-totals">' +
+        '<div><span class="ft-lab">Waybills</span><span class="ft-val">' + done.length + "</span></div>" +
+        '<div><span class="ft-lab">Boxes</span><span class="ft-val">' + tBoxes + "</span></div>" +
+        '<div><span class="ft-lab">Total Weight</span><span class="ft-val">' + esc(fmtKg(tWeight)) + " kg</span></div>" +
+        '<div><span class="ft-lab">Total Courier</span><span class="ft-val">' + esc(fmtR(tCourier)) + "</span></div></div>";
+    }
     if (canFlow() && !dr) {
       html += '<button class="btn secondary flow-new" id="flNew">＋ New Flow (Waybill)</button>' +
         '<p class="small mut" style="margin:2px 2px 10px">Boxes travelling together in one shipment? Start a flow, add each box, then tap Make Flow to get one waybill.</p>';
     }
-    if (dr) html += draftCardHtml(dr);
-    var done = flowsArr().filter(function (f) { return f.status === "done"; })
-      .sort(function (a, b) { return String(b.createdAt).localeCompare(String(a.createdAt)); });
-    if (!done.length && !dr) html += '<div class="empty"><span class="big">🚚</span>No flows yet.</div>';
+    if (dr && canFlow()) html += draftCardHtml(dr);
+    if (!done.length && !(dr && canFlow())) html += '<div class="empty"><span class="big">🚚</span>No flows yet.</div>';
     html += done.map(flowCardHtml).join("");
 
     html += '<div class="section-title">Packed Boxes</div>' +
@@ -1632,7 +1717,33 @@
     if (state.flowOpenId) {
       var back = $("#flBack");
       if (back) back.addEventListener("click", function () {
-        state.flowOpenId = null; render(); window.scrollTo(0, 0);
+        state.flowOpenId = null; state.courierPanel = null; render(); window.scrollTo(0, 0);
+      });
+      var crEdit = $("#crEdit");
+      if (crEdit) crEdit.addEventListener("click", function () {
+        state.courierPanel = state.flowOpenId; render();
+      });
+      var crCancel = $("#crCancel");
+      if (crCancel) crCancel.addEventListener("click", function () {
+        state.courierPanel = null; render();
+      });
+      var crSave = $("#crSave");
+      if (crSave) crSave.addEventListener("click", function () {
+        var amt = parseFloat($("#crAmount").value);
+        if (!isFinite(amt) || amt <= 0) {
+          $("#crErr").innerHTML = '<div class="err">Enter the courier amount.</div>';
+          return;
+        }
+        var patch = {
+          courierAmount: amt,
+          courierDate: $("#crDate").value || todayStr(),
+          courierBy: state.user.email
+        };
+        D.update("flows", state.flowOpenId, patch).then(function () {
+          state.courierPanel = null;
+          toast("Courier saved ✔ — " + fmtR(amt));
+          render();
+        });
       });
       return;
     }
@@ -1678,14 +1789,15 @@
       readBoxForm(); state.bxStore = v; state.boxWarn = null;
     });
     var dr = draftFlow();
-    $("#bxSave").addEventListener("click", function () { saveBoxFromForm(null); });
+    var bxSaveBtn = $("#bxSave");
+    if (bxSaveBtn) bxSaveBtn.addEventListener("click", function () { saveBoxFromForm(null); });
     var addAnother = $("#bxAddAnother");
     if (addAnother) addAnother.addEventListener("click", function () { if (dr) saveBoxFromForm(dr.id); });
     var mk = $("#bxMakeFlow");
     if (mk) mk.addEventListener("click", makeFlow);
     var flNew = $("#flNew");
     if (flNew) flNew.addEventListener("click", function () {
-      D.add("flows", { status: "draft", storeId: null, seq: null, createdBy: state.user.email, date: todayStr() })
+      D.add("flows", { status: "draft", storeId: null, seq: null, createdBy: state.user.email, date: todayStr(), courierAmount: 0, courierDate: "", courierBy: "" })
         .then(function () {
           toast("Draft flow started — add boxes, then tap Make Flow");
           render();
@@ -1925,13 +2037,17 @@
       }
       if (sec.key === "boxes") {
         var brows = d.boxes.filter(function (b) { return expInScope([b.storeId], scope); }).slice().sort(byDate);
-        var flowMap = {};
-        (d.flows || []).forEach(function (f) { flowMap[f.id] = flowLabel(f); });
-        aoa = [["Date", "Box No", "Store", "Weight KG", "Length", "Width", "Height", "Items", "Packed By", "Flow"]].concat(brows.map(function (b) {
+        var flowMap = {}, flowCourierMap = {};
+        (d.flows || []).forEach(function (f) {
+          flowMap[f.id] = flowLabel(f);
+          flowCourierMap[f.id] = flowCourier(f) > 0 ? flowCourier(f) : "";
+        });
+        aoa = [["Date", "Box No", "Store", "Weight KG", "Length", "Width", "Height", "Items", "Packed By", "Flow", "Courier"]].concat(brows.map(function (b) {
           return [fmtDate(b.date), b.boxNo, storeName(b.storeId), b.weightKg, b.length, b.width, b.height, boxItemsText(b), b.packedBy,
-            b.flowId ? (flowMap[b.flowId] || "") : ""];
+            b.flowId ? (flowMap[b.flowId] || "") : "",
+            b.flowId ? (flowCourierMap[b.flowId] || "") : ""];
         }));
-        money = [];
+        money = [10];
       }
       if (sec.key === "stock") {
         aoa = [["Store", "Item", "In", "Out", "Left"]];
