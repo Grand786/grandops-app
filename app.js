@@ -33,7 +33,12 @@
     ordDate: null,        // date on the New Order form (defaults to today)
     ordStore: null,       // store picked on the New Order form (owner/stock)
     ordDelConfirm: null,  // order id awaiting a second tap to delete
+    ordEditId: null,      // order id currently loaded in the order form for editing
     fundDelConfirm: null, // funds id awaiting a second tap to delete (owner only)
+    supEdit: null,        // supplier id whose WhatsApp edit box is open in Settings
+    itemEdit: null,       // catalogue item id whose SKU edit box is open in Settings
+    itemDelConfirm: null, // catalogue item id awaiting a second tap to delete (owner)
+    itemFormOpen: false,  // Settings "Add Item" form visibility
     esStore: null,        // store selected in the Settings Edit Store card
     stockFrom: "",        // stock date filter: from ("" = all time)
     stockTo: null,        // stock date filter: to (null = today)
@@ -206,11 +211,14 @@
   }
 
   /* ---------------- item & supplier catalogues ----------------
-     Suppliers remain the existing suppliers collection. Items use
-     the items collection from data.js. Suggestions are fed by the
-     catalogue first and then by names already used on bills/boxes,
-     so an older database still suggests everything it knows.
-     A genuinely new name is written to its catalogue on save. */
+     Suppliers remain the existing suppliers collection (names
+     typed on bills still join it on save). ITEMS are different
+     since v20 (owner's order): the catalogue is EXPLICIT only —
+     Items File loads plus items the owner adds in Settings.
+     Names typed on bills/boxes/orders do NOT join it, and
+     suggestions come from the catalogue alone, so an item the
+     owner deletes stays deleted even though old bills and boxes
+     still carry its name as history text. */
   function cleanName(value) {
     return String(value == null ? "" : value).replace(/\s+/g, " ").trim();
   }
@@ -232,20 +240,15 @@
     (d.purchases || []).forEach(function (p) { names.push(p.supplier); });
     return uniqueNames(names);
   }
-  /* All suggestable item names. When a store is known (the
-     form's store), catalogue items TAGGED for that store come
-     first, then untagged items (they belong to every store),
-     then items tagged for other stores — nothing is hidden,
-     only re-ordered, so the store's own items are one tap away. */
+  /* All suggestable item names — the explicit catalogue ONLY
+     (v20). When a store is known (the form's store), catalogue
+     items TAGGED for that store come first, then untagged items
+     (they belong to every store), then items tagged for other
+     stores — nothing is hidden, only re-ordered, so the store's
+     own items are one tap away. */
   function itemNames(storeId) {
     var d = db(), names = [];
     (d.items || []).forEach(function (it) { names.push(catalogueRecordName(it)); });
-    (d.purchases || []).forEach(function (p) {
-      (p.items || []).forEach(function (it) { names.push(typeof it === "string" ? it : it && it.name); });
-    });
-    (d.boxes || []).forEach(function (b) {
-      D.parseBoxItems(b.items).forEach(function (it) { names.push(it.name); });
-    });
     var all = uniqueNames(names);
     if (!storeId) return all;
     var mine = {}, other = {};
@@ -449,6 +452,11 @@
       applyItemImage(name, url).then(function () { render(); });
     });
   }
+  /* Adds names to the catalogue when a caller EXPLICITLY asks.
+     Since v20 the bill/box/order save flows no longer call this —
+     typed names must not auto-join the catalogue (owner's order:
+     the catalogue is Items Files + Settings only). Kept for the
+     import/test surface that still drives it deliberately. */
   function ensureItemCatalogue(names) {
     var wanted = uniqueNames(names);
     return wanted.reduce(function (chain, name) {
@@ -527,8 +535,10 @@
       ["orders", "🛒", "Orders"], ["requests", "📨", "Requests"]
     ],
     stock: [
-      ["home", "🏠", "Home"], ["boxes", "🧰", "Boxes"], ["stock", "📦", "Stock"],
-      ["orders", "🛒", "Orders"], ["requests", "📨", "Requests"]
+      // v20 (owner): Bula's world is boxes only — no Stock tab,
+      // no Orders tab, no money anywhere. Home is a simple
+      // boxes/waybills summary (no Reminders card either).
+      ["home", "🏠", "Home"], ["boxes", "🧰", "Boxes"], ["requests", "📨", "Requests"]
     ]
   };
 
@@ -538,7 +548,7 @@
     var nav = NAV[state.user.role] || NAV.manager;
     app.innerHTML =
       '<header class="app-header">' +
-        '<div class="brand">Grand Operation<small>Ship 2 Grow</small></div>' +
+        '<div class="brand"><img class="brand-logo" src="icon-192.png" alt="">Grand Operation</div>' +
         '<div class="header-row">' +
           '<span class="chip"><span class="dot"></span>ONLINE</span>' +
           (D.mode === "local" ? '<span class="chip demo">DEMO · local data</span>' : "") +
@@ -610,7 +620,7 @@
   /* ---------------- login view ---------------- */
   function loginView() {
     return '<div class="login-wrap"><div class="login-card">' +
-      '<div class="logo">Grand Operation<small>Ship 2 Grow</small></div>' +
+      '<div class="logo"><img class="login-logo" src="icon-192.png" alt="Grand Operation">Grand Operation</div>' +
       '<p class="hint">Sign in once with internet. After that this app remembers you on this device and works offline too.</p>' +
       '<label class="flabel">Your Gmail</label>' +
       '<input class="finput" id="liEmail" type="email" autocomplete="username" placeholder="you@gmail.com">' +
@@ -685,10 +695,22 @@
       if (visible) duesRem += dueRemaining(du);
     });
     if (duesRem > 0) rows.push({ icon: "🤝", view: "dues", text: "Open dues: <b>" + fmtR(duesRem) + "</b> still outstanding" });
-    var oldOrders = (d.orders || []).filter(function (o) {
-      return o.status === "Pending" && canSeeOrder(o) && daysOld(o.date) > 2;
-    }).length;
-    if (oldOrders > 0) rows.push({ icon: "🛒", view: "orders", text: "<b>" + oldOrders + "</b> order" + (oldOrders === 1 ? "" : "s") + " pending for over 2 days" });
+    // Order-received reminder (v20, owner's rule + wording): an
+    // order still Pending on its THIRD day (order day = day 1,
+    // so age ≥ 2 days) nags the owner, the order's store manager
+    // and its creator to mark it received — one row per order.
+    var dueOrders = (d.orders || []).filter(function (o) {
+      return o.status === "Pending" && daysOld(o.date) >= 2 &&
+        (isOwner() || o.storeId === myStoreId() || o.createdBy === state.user.email);
+    }).sort(function (a, b) { return String(a.date || "").localeCompare(String(b.date || "")); });
+    dueOrders.slice(0, 4).forEach(function (o) {
+      rows.push({ icon: "🛒", view: "orders",
+        text: "Order #" + esc(o.orderNo) + " (" + esc(o.supplier || "") + ") — aap ne order kiya tha, mil gaya hai to <b>Mark Received</b> kar dein." });
+    });
+    if (dueOrders.length > 4) {
+      rows.push({ icon: "🛒", view: "orders",
+        text: "<b>" + (dueOrders.length - 4) + "</b> aur orders bhi received mark karne baqi hain" });
+    }
     // Amazon stage: items running out AT AMAZON need a fresh
     // order long before the godown notices. Out of stock (and
     // nothing inbound) is flagged first, then the lowest Left.
@@ -696,7 +718,7 @@
     d.stores.filter(function (s) { return canSeeStore(s.id); }).forEach(function (s) {
       amzStockDetail(s.id).forEach(function (r) {
         if (r.received <= 0 || r.left > 2) return;
-        amzCands.push({ store: s, r: r, out: r.left <= 0 && r.inbound <= 0 });
+        amzCands.push({ store: s, r: r, out: r.left <= 0 });
       });
     });
     amzCands.sort(function (a, b) {
@@ -706,7 +728,7 @@
     amzCands.slice(0, 4).forEach(function (c) {
       rows.push({ icon: "🛒", view: "stock", amzStore: c.store.id,
         text: c.out
-          ? "<b>" + esc(c.r.name) + "</b> Amazon par <b>KHATAM</b> — 0 bacha, inbound bhi 0 (" + esc(c.store.name) + ") — new order karein"
+          ? "<b>" + esc(c.r.name) + "</b> Amazon par <b>KHATAM</b> — 0 bacha (" + esc(c.store.name) + ") — new order karein"
           : "<b>" + esc(c.r.name) + "</b> Amazon me sirf <b>" + formatQty(c.r.left) + "</b> bacha (" + esc(c.store.name) + ") — new order karein" });
     });
     if (amzCands.length > 4) {
@@ -727,12 +749,29 @@
     return html + "</div>";
   }
 
+  /* Stock person's Home (v20): a simple boxes/waybills summary —
+     no Reminders card, no money, nothing else. His world is the
+     Boxes tab; this just shows where things stand. */
+  function stockHomeHtml() {
+    var d = db();
+    var boxes = d.boxes || [];
+    var done = flowsArr().filter(function (f) { return f.status === "done"; }).length;
+    var dr = draftFlow();
+    return '<div class="card"><h3>🧰 Boxes &amp; Waybills</h3>' +
+      '<div class="kv"><span class="mut">Boxes packed</span><b>' + boxes.length + "</b></div>" +
+      '<div class="kv"><span class="mut">Waybills (flows) made</span><b>' + done + "</b></div>" +
+      (dr ? '<div class="kv"><span class="mut">Waybill in progress</span><b>' +
+        flowBoxes(dr.id).length + (flowBoxes(dr.id).length === 1 ? " box" : " boxes") + "</b></div>" : "") +
+      '<div class="btn-row"><button class="btn" data-goto="boxes" type="button">🧰 Go to Boxes</button></div></div>';
+  }
+
   /* ---------------- owner home / ledger ---------------- */
   function homeView() {
     var d = db();
     if (!isOwner()) {
+      if (isStock()) return '<div class="view">' + stockHomeHtml() + "</div>";
       var html = '<div class="view">' + remindersHtml();
-      if (!isStock()) {
+      {
         var st = D.computeStoreStats(d, myStoreId());
         if (st) {
           html += '<div class="section-title">My Store</div>' +
@@ -930,15 +969,22 @@
     var d = db();
     var payingId = isOwner() ? (state.pfStore || d.stores[0].id) : myStoreId();
     var st = D.computeStoreStats(d, payingId);
+    // v20: each bill line is two rows — the item NAME gets its
+    // own full-width row (media + name + delete) so the full
+    // name and the full-width suggestion list are readable;
+    // Qty / Rate / Total sit on the row below with labels.
     var itemsHtml = state.billItems.map(function (it, i) {
       return '<div class="item-line bill-line">' +
+        '<div class="line-main">' +
         lineMediaHtml("bill", i, it.name) +
         '<div class="combo"><input class="finput bi-name combo-input" data-i="' + i + '" placeholder="Item name" autocomplete="off" value="' + esc(it.name) + '">' +
         suggestListHtml("biList" + i) + "</div>" +
-        '<input class="finput bi-qty" data-i="' + i + '" type="number" min="0" step="any" placeholder="Qty" value="' + esc(it.qty) + '">' +
-        '<input class="finput bi-rate" data-i="' + i + '" type="number" min="0" step="any" placeholder="Rate" value="' + esc(it.rate != null && it.rate !== "" ? it.rate : (it.amount !== "" && it.amount != null && parseFloat(it.qty) ? purchaseItemRate(it) : "")) + '">' +
-        '<div class="line-total bi-total" data-i="' + i + '" aria-label="Line total">' + fmtR(billLineAmount(it)) + "</div>" +
-        '<button class="icon-btn bi-del" data-i="' + i + '" type="button" title="Remove item">×</button></div>';
+        '<button class="icon-btn bi-del" data-i="' + i + '" type="button" title="Remove item">×</button></div>' +
+        '<div class="line-nums">' +
+        '<label class="ln-field"><span>Qty</span><input class="finput bi-qty" data-i="' + i + '" type="number" min="0" step="any" placeholder="Qty" value="' + esc(it.qty) + '"></label>' +
+        '<label class="ln-field"><span>Rate (buy price)</span><input class="finput bi-rate" data-i="' + i + '" type="number" min="0" step="any" placeholder="Rate" value="' + esc(it.rate != null && it.rate !== "" ? it.rate : (it.amount !== "" && it.amount != null && parseFloat(it.qty) ? purchaseItemRate(it) : "")) + '"></label>' +
+        '<div class="ln-field"><span>Total</span><div class="line-total bi-total" data-i="' + i + '" aria-label="Line total">' + fmtR(billLineAmount(it)) + "</div></div>" +
+        "</div></div>";
     }).join("");
     var total = state.billItems.reduce(function (a, i) { return a + billLineAmount(i); }, 0);
 
@@ -958,7 +1004,7 @@
         suggestListHtml("pfSupplierList") + "</div>" +
       '<p class="small mut" style="margin:6px 2px 0">Start typing to choose a saved supplier — a new name is saved with the bill.</p>' +
       '<label class="flabel">Items in this Bill</label>' +
-      '<div class="line-head" aria-hidden="true"><span></span><span>Item</span><span>Qty</span><span>Rate</span><span>Total</span><span></span></div>' + itemsHtml +
+      itemsHtml +
       '<input type="file" id="biImgCam" accept="image/*" capture="environment" style="display:none">' +
       '<button class="btn secondary small" id="pfAddItem" type="button">+ Add Item</button>' +
       '<div class="bill-total"><span>Bill Total</span><span>' + fmtR(total) + "</span></div>" +
@@ -1134,10 +1180,9 @@
         }
         return Promise.all(jobs);
       }).then(function () {
-        // New typed names join their master catalogues on save.
+        // New typed SUPPLIER names join their catalogue on save.
+        // Item names deliberately do NOT (v20: catalogue is explicit).
         return ensureSupplierCatalogue(rec.supplier);
-      }).then(function () {
-        return ensureItemCatalogue(items.map(function (it) { return it.name; }));
       }).then(function () {
         state.billItems = [{ name: "", qty: "", rate: "", amount: "" }];
         state.pfReceipt = ""; state.pfNotes = ""; state.pfDate = null; state.pfDateDay = null;
@@ -1725,6 +1770,15 @@
     return f ? flowLabel(f) : "";
   }
   function canFlow() { return isOwner() || isStock(); }
+  // "🚀 Sent to Amazon" dispatch (v20, owner's order): the flow
+  // is sent by the OWNER or by the MANAGER OF THE FLOW'S STORE —
+  // the stock person (Bula) packs the boxes but never dispatches,
+  // and never sees the dispatch section at all.
+  function canDispatch(f) {
+    if (isOwner()) return true;
+    if (isStock()) return false;
+    return !!f && flowStoreId(f) === myStoreId();
+  }
   // Courier charge recorded on a flow (0 = not recorded yet).
   function flowCourier(f) { return f && +f.courierAmount > 0 ? +f.courierAmount : 0; }
   // Courier is recorded by the owner, or by the manager of the
@@ -1793,7 +1847,6 @@
       cell("Dimensions", esc(b.length) + "×" + esc(b.width) + "×" + esc(b.height) + " cm") +
       cell("Store", esc(storeName(b.storeId))) +
       cell("Date", esc(fmtDate(b.date))) +
-      cell("Packed By", '<span title="' + esc(b.packedBy || "") + '">' + esc(emailShort(b.packedBy)) + "</span>") +
       "</div>" + itemsHtml + "</div>";
   }
 
@@ -1808,29 +1861,13 @@
       "\n" + esc(fmtKg(st.weight)) + " kg total · " + st.items + " items" +
       (f.amazonSentAt ? "\n🚀 Sent to Amazon · " + esc(fmtDate(f.amazonSentAt)) : "") +
       (canSeeCourier() ? "\n🚚 Courier " + (flowCourier(f) > 0 ? esc(fmtR(flowCourier(f))) : "—") : "") +
-      "\nBy " + esc(f.createdBy || "") + "</div>" +
+      "</div>" +
       '<div class="small mut" style="margin-top:6px">Tap to see the boxes inside →</div></div>';
   }
 
-  function draftCardHtml(dr) {
-    var boxes = flowBoxes(dr.id);
-    var st = flowStats(boxes);
-    var html = '<div class="list-row draft-card">' +
-      '<div class="lr-top"><span class="lr-title">📝 ' + esc(flowSeq(dr) != null ? flowLabel(dr) + " — Draft" : "Draft Flow") + '</span>' +
-      '<span class="lr-amt">' + st.count + (st.count === 1 ? " box" : " boxes") + " · " + esc(fmtKg(st.weight)) + " kg</span></div>" +
-      '<div class="lr-sub">Started by ' + esc(dr.createdBy || "") + " · " + esc(fmtDate(dr.date)) +
-      "\nNot a waybill yet — add the boxes, then tap Make Flow.</div>";
-    if (canFlow()) {
-      html += '<div class="btn-row">' +
-        '<button class="btn secondary small" id="flResume">Resume</button>' +
-        '<button class="btn green small" id="flMake2"' + (st.count ? "" : " disabled") + ">✓ Make Flow</button>" +
-        '<button class="btn red small" id="flDiscard">Discard</button></div>';
-    }
-    return html + "</div>";
-  }
-
   // Running summary shown inside the Pack a Box form while a
-  // draft flow is being built.
+  // draft flow is being built — this panel IS the "this waybill"
+  // list (v20: no separate draft card in the flows section).
   function draftPanelHtml(dr) {
     var boxes = flowBoxes(dr.id);
     var st = flowStats(boxes);
@@ -1884,16 +1921,19 @@
 
   // "🚀 Sent to Amazon" section of a completed flow's detail.
   // Dispatching is what moves the flow's box items into Amazon
-  // stock (see amzReceived in data.js). Owner + stock only; once
-  // sent, the section just shows the dispatch date.
+  // stock (see amzReceived in data.js). Since v20 dispatching is
+  // the OWNER's or the FLOW'S STORE MANAGER's job — the stock
+  // person never sees this section (neither the button nor the
+  // sent status card).
   function amzDispatchHtml(f) {
+    if (isStock()) return "";
     if (f.amazonSentAt) {
       return '<div class="card"><h3>🚀 Amazon</h3>' +
         '<div class="kv"><span class="mut">Status</span><b>🚀 Sent to Amazon</b></div>' +
         '<div class="kv"><span class="mut">Date</span><b>' + esc(fmtDate(f.amazonSentAt)) + "</b></div>" +
         '<p class="small mut" style="margin:6px 0 0">The boxes in this waybill now count as stock at Amazon for their stores.</p></div>';
     }
-    if (!canFlow()) return "";
+    if (!canDispatch(f)) return "";
     var html = '<div class="card"><h3>🚀 Amazon</h3>' +
       '<p class="small mut" style="margin:2px 0 4px">Has this waybill gone to Amazon (FBA)? Mark it sent — its items then count as received at Amazon.</p>';
     if (state.amzDispatch === f.id) {
@@ -1925,7 +1965,6 @@
       cell("Boxes", String(st.count)) +
       cell("Total Weight", esc(fmtKg(st.weight)) + " kg") +
       cell("Total Items", String(st.items)) +
-      cell("Created By", '<span title="' + esc(f.createdBy || "") + '">' + esc(emailShort(f.createdBy)) + "</span>") +
       cell("Date", esc(fmtDate(f.date))) +
       "</div></div>" +
       courierSectionHtml(f) +
@@ -1998,13 +2037,26 @@
         '<button class="icon-btn bx-del" data-i="' + i + '" type="button" title="Remove item">×</button></div>';
     }).join("");
 
-    // The Pack a Box form — loose saves and the flow-building
-    // variant alike — is owner + stock only. A manager opening
-    // Boxes sees the flows and the packed-box list, no form.
+    // The Pack a Box form IS the waybill builder (v20): there is
+    // no separate "New Flow" step — saving the first box with
+    // "Save Box & Add Another" starts the current waybill on its
+    // own, the added boxes collect in the panel below, and one
+    // "✓ Make Flow" button finishes it (1 box or 10, same way).
+    // "Save as Loose Box" stays as the small secondary option.
+    // The form is owner + stock only. A manager opening Boxes
+    // sees the flows and the packed-box list, no form.
+    var pickNames = itemNames(state.bxStore || (d.stores[0] && d.stores[0].id));
+    var pickHtml = pickNames.length
+      ? '<div class="item-pick">' + pickNames.map(function (n) {
+          return '<button type="button" class="item-chip" data-boxpick="' + esc(n) + '">' +
+            itemThumbHtml(n) + "<span>" + esc(n) + "</span></button>";
+        }).join("") + "</div>"
+      : '<p class="small mut" style="margin:2px 2px 0">No saved items yet — type the item name above.</p>';
     var html = '<div class="view">';
     if (canFlow()) {
-    html += '<div class="card" id="bxFormCard"><h3>🧰 Pack a Box' + (building ? " — Draft Flow" : "") + "</h3>" +
-      (building ? draftPanelHtml(dr) : "") +
+    html += '<div class="card" id="bxFormCard"><h3>🧰 Pack a Box' + (building ? " — Waybill" : "") + "</h3>" +
+      (building ? draftPanelHtml(dr)
+                : '<p class="small mut" style="margin:2px 0 4px">Boxes saved with “Save Box &amp; Add Another” collect into one waybill — tap ✓ Make Flow when done. Ek box ka bhi flow banta hai, 10 ka bhi.</p>') +
       '<label class="flabel">Store</label>' + storePickHtml("bxStore", d.stores, state.bxStore || d.stores[0].id) +
       '<label class="flabel">Box No</label><input class="finput" id="bxNo" placeholder="e.g. B14" value="' + esc(bf.boxNo || "") + '">' +
       '<label class="flabel">Weight (KG)</label><input class="finput" id="bxWeight" type="number" min="0" step="0.1" placeholder="e.g. 12.5" value="' + esc(bf.weight || "") + '">' +
@@ -2017,17 +2069,16 @@
       '<div class="line-head box-head" aria-hidden="true"><span></span><span>Item</span><span>Qty</span><span></span></div>' + boxItemsHtml +
       '<input type="file" id="bxImgCam" accept="image/*" capture="environment" style="display:none">' +
       '<button class="btn secondary small" id="bxAddItem" type="button">+ Add Item</button>' +
-      '<p class="small mut" style="margin:6px 2px 0">Choose a saved item or type a new name — new names are saved with the box.</p>' +
+      '<div class="sk-sub">📦 All Items — tap to add</div>' + pickHtml +
       '<label class="flabel">Date</label><input class="finput" id="bxDate" type="date" value="' + bfDate + '">' +
-      '<div id="bxWarn"></div>';
+      '<div id="bxWarn"></div>' +
+      '<div class="btn-row"><button class="btn" id="bxAddAnother">Save Box &amp; Add Another</button></div>';
     if (building) {
       var dst = flowStats(flowBoxes(dr.id));
-      html += '<div class="btn-row"><button class="btn" id="bxAddAnother">Save Box &amp; Add Another</button></div>' +
-        '<div class="btn-row"><button class="btn green" id="bxMakeFlow"' + (dst.count ? "" : " disabled") + ">✓ Make Flow</button>" +
-        '<button class="btn secondary" id="bxSave">Save as Loose Box</button></div></div>';
-    } else {
-      html += '<div class="btn-row"><button class="btn" id="bxSave">Save Box</button></div></div>';
+      html += '<div class="btn-row"><button class="btn green" id="bxMakeFlow"' + (dst.count ? "" : " disabled") + ">✓ Make Flow</button>" +
+        '<button class="btn secondary" id="bxDiscardDraft">Discard Waybill</button></div>';
     }
+    html += '<div class="btn-row"><button class="btn secondary" id="bxSave">Save as Loose Box</button></div></div>';
     } // end of the owner/stock-only Pack a Box form
 
     /* ----- Flows / Waybills section ----- */
@@ -2053,12 +2104,7 @@
         '<div><span class="ft-lab">Total Weight</span><span class="ft-val">' + esc(fmtKg(tWeight)) + " kg</span></div>" +
         (canSeeCourier() ? '<div><span class="ft-lab">Total Courier</span><span class="ft-val">' + esc(fmtR(tCourier)) + "</span></div>" : "") + "</div>";
     }
-    if (canFlow() && !dr) {
-      html += '<button class="btn secondary flow-new" id="flNew">＋ New Flow (Waybill)</button>' +
-        '<p class="small mut" style="margin:2px 2px 10px">Boxes travelling together in one shipment? Start a flow, add each box, then tap Make Flow to get one waybill.</p>';
-    }
-    if (dr && canFlow()) html += draftCardHtml(dr);
-    if (!done.length && !(dr && canFlow())) html += '<div class="empty"><span class="big">🚚</span>No flows yet.</div>';
+    if (!done.length) html += '<div class="empty"><span class="big">🚚</span>No flows yet.</div>';
     html += done.map(flowCardHtml).join("");
 
     html += '<div class="section-title">Packed Boxes</div>' +
@@ -2070,14 +2116,14 @@
       var itemsText = boxItemsText(b);
       var msg = "📦 " + label + (fno ? "\nWaybill: " + fno : "") + "\nStore: " + storeName(b.storeId) +
         "\nWeight: " + b.weightKg + " kg\nSize: " + b.length + "×" + b.width + "×" + b.height + " cm" +
-        "\nItems:\n" + itemsText + "\nPacked by: " + b.packedBy + " · " + fmtDate(b.date);
+        "\nItems:\n" + itemsText + "\nDate: " + fmtDate(b.date);
       var st = storeById(b.storeId);
       var wa = "https://wa.me/" + (st && st.whatsapp ? st.whatsapp : "") + "?text=" + encodeURIComponent(msg);
       return '<div class="list-row"><div class="lr-top"><span class="lr-title">' + esc(label) +
         (fno ? ' <span class="badge purple">🚚 ' + esc(fno) + "</span>" : "") + '</span>' +
         '<span class="lr-amt">' + esc(b.weightKg) + " kg</span></div>" +
         '<div class="lr-sub">' + esc(storeName(b.storeId)) + " · " + esc(b.length) + "×" + esc(b.width) + "×" + esc(b.height) + " cm · " + fmtDate(b.date) +
-        "\n" + esc(itemsText) + "\nPacked by " + esc(b.packedBy) + "</div>" +
+        "\n" + esc(itemsText) + "</div>" +
         '<div class="btn-row"><a class="btn wa small" style="text-decoration:none" target="_blank" rel="noopener" href="' + wa + '">WhatsApp Share</a>' +
         (isOwner() ? '<button class="btn red small" data-boxdel="' + b.id + '">Delete</button>' : "") +
         "</div></div>";
@@ -2115,8 +2161,8 @@
         }
       }
     }).then(function () {
-      return ensureItemCatalogue(D.parseBoxItems(rec.items).map(function (it) { return it.name; }));
-    }).then(function () {
+      // Box item names deliberately do NOT join the catalogue
+      // (v20: catalogue is explicit — Items Files + Settings only).
       state.boxWarn = null; state.bxDraft = null;
       state.boxItems = [{ name: "", qty: "" }];
       state.boxForm = null; state.boxFormDay = null;
@@ -2128,6 +2174,17 @@
       }
       render();
     });
+  }
+  // "Save Box & Add Another": the box joins the current waybill.
+  // There is NO separate "start flow" step (v20) — when no draft
+  // exists yet, saving the first box creates the waybill draft
+  // automatically; the box form's own fields are read afterwards
+  // by saveBoxFromForm, so nothing typed is lost.
+  function saveBoxToWaybill() {
+    var dr = draftFlow();
+    if (dr) { saveBoxFromForm(dr.id); return; }
+    D.add("flows", { status: "draft", storeId: null, seq: null, createdBy: state.user.email, date: todayStr(), courierAmount: 0, courierDate: "", courierBy: "" })
+      .then(function (f) { saveBoxFromForm(f.id); });
   }
   // Reads the Pack a Box form and saves. flowId = draft id when the
   // box joins the current flow, null for a loose box. Keeps the
@@ -2280,47 +2337,59 @@
     });
     bindStorePicker("bxStore", function (v) {
       readBoxForm(); state.bxStore = v; state.boxWarn = null;
+      render(); // the All Items tap list follows the chosen store
     });
-    var dr = draftFlow();
+    document.querySelectorAll("[data-boxpick]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var name = b.getAttribute("data-boxpick");
+        readBoxForm();
+        var found = false;
+        state.boxItems = state.boxItems.map(function (it) {
+          if (!found && cleanName(it.name).toLowerCase() === name.toLowerCase()) {
+            found = true;
+            return { name: it.name, qty: String((parseFloat(it.qty) || 0) + 1) };
+          }
+          return it;
+        });
+        if (!found) {
+          var emptyIx = -1;
+          state.boxItems.forEach(function (it, i) { if (emptyIx < 0 && !cleanName(it.name)) emptyIx = i; });
+          if (emptyIx >= 0) state.boxItems[emptyIx] = { name: name, qty: "1" };
+          else state.boxItems.push({ name: name, qty: "1" });
+        }
+        render();
+      });
+    });
     var bxSaveBtn = $("#bxSave");
     if (bxSaveBtn) bxSaveBtn.addEventListener("click", function () { saveBoxFromForm(null); });
     var addAnother = $("#bxAddAnother");
-    if (addAnother) addAnother.addEventListener("click", function () { if (dr) saveBoxFromForm(dr.id); });
+    if (addAnother) addAnother.addEventListener("click", saveBoxToWaybill);
     var mk = $("#bxMakeFlow");
     if (mk) mk.addEventListener("click", makeFlow);
-    var flNew = $("#flNew");
-    if (flNew) flNew.addEventListener("click", function () {
-      D.add("flows", { status: "draft", storeId: null, seq: null, createdBy: state.user.email, date: todayStr(), courierAmount: 0, courierDate: "", courierBy: "" })
-        .then(function () {
-          toast("Draft flow started — add boxes, then tap Make Flow");
-          render();
-          var card = document.getElementById("bxFormCard");
-          if (card && card.scrollIntoView) card.scrollIntoView();
-        });
-    });
-    var flMake2 = $("#flMake2");
-    if (flMake2) flMake2.addEventListener("click", makeFlow);
-    var flResume = $("#flResume");
-    if (flResume) flResume.addEventListener("click", function () {
-      var card = document.getElementById("bxFormCard");
-      if (card && card.scrollIntoView) card.scrollIntoView();
-    });
-    var flDiscard = $("#flDiscard");
-    if (flDiscard) flDiscard.addEventListener("click", discardDraft);
+    var bxDiscard = $("#bxDiscardDraft");
+    if (bxDiscard) bxDiscard.addEventListener("click", discardDraft);
   }
 
   /* ---------------- stock / inventory ----------------
-     Per store, per item: In (purchases received) − Packed
-     (into boxes) − Sold (recorded sales) = Left. The rate is
-     the weighted average of purchase rates, so Stock Value =
-     Left × avg rate. A date-range filter narrows the In and
-     Sold columns to movements inside the range, and every
-     item expands to a date-wise movement list. */
+     Per store, per item — the owner's simple model (v20):
+     RECEIVED = total qty purchased for the store (cumulative,
+     purana + naya add hota rehta hai), SOLD = total qty that
+     went out in boxes belonging to COMPLETED flows (waybills),
+     LEFT = Received − Sold. The RATE is the weighted average of
+     purchase rates, so Stock Value = Left × avg rate. Hand-
+     recorded sales (sales collection) no longer move these
+     headline numbers — they stay visible in the item's detail
+     history only. A date-range filter narrows the Received and
+     Sold columns to movements inside the range, and every item
+     expands to its purchases (date · qty · buy rate · line
+     total) plus its flow-out entries (flow no · date · qty). */
   function stockDetail(storeId) {
     var d = db();
+    var doneFlows = {};
+    (d.flows || []).forEach(function (f) { if (f.status === "done") doneFlows[f.id] = f; });
     var map = {};
     function row(name) {
-      if (!map[name]) map[name] = { name: name, inQty: 0, inAmount: 0, packedQty: 0, soldQty: 0, movements: [], sales: [] };
+      if (!map[name]) map[name] = { name: name, inQty: 0, inAmount: 0, packedQty: 0, flowQty: 0, soldQty: 0, movements: [], sales: [] };
       return map[name];
     }
     d.purchases.forEach(function (p) {
@@ -2336,11 +2405,15 @@
     });
     d.boxes.forEach(function (b) {
       if (b.storeId !== storeId) return;
+      var fl = b.flowId ? doneFlows[b.flowId] : null;
       D.parseBoxItems(b.items).forEach(function (it) {
         var r = row(it.name);
         r.packedQty += +it.qty || 0;
-        r.movements.push({ date: b.date || "", kind: "packed", qty: +it.qty || 0,
-          note: "Box " + (b.boxNo || "—"), ts: b.createdAt || "" });
+        if (fl) {
+          r.flowQty += +it.qty || 0;
+          r.movements.push({ date: fl.date || b.date || "", kind: "flow", qty: +it.qty || 0,
+            note: flowLabel(fl), ts: fl.createdAt || b.createdAt || "" });
+        }
       });
     });
     (d.sales || []).forEach(function (s) {
@@ -2348,12 +2421,11 @@
       var r = row(s.itemName);
       r.soldQty += +s.qty || 0;
       r.sales.push(s);
-      r.movements.push({ date: s.date || "", kind: "sold", qty: +s.qty || 0, by: s.by, id: s.id, ts: s.createdAt || "" });
     });
     return Object.keys(map).sort().map(function (k) {
       var r = map[k];
       r.avgRate = r.inQty ? r.inAmount / r.inQty : 0;
-      r.left = r.inQty - r.packedQty - r.soldQty;
+      r.left = r.inQty - r.flowQty;
       r.stockValue = r.left * r.avgRate;
       r.sales.sort(function (a, b) { return String(b.date).localeCompare(String(a.date)) || String(b.createdAt || "").localeCompare(String(a.createdAt || "")); });
       r.movements.sort(function (a, b) { return String(b.date).localeCompare(String(a.date)) || String(b.ts).localeCompare(String(a.ts)); });
@@ -2393,8 +2465,8 @@
       if (m.kind === "in") {
         label = "⬇ In × " + formatQty(m.qty) + " @ " + fmtR(m.rate);
         right = fmtR(m.amount);
-      } else if (m.kind === "packed") {
-        label = "📦 Packed × " + formatQty(m.qty);
+      } else if (m.kind === "flow") {
+        label = "🚚 Out × " + formatQty(m.qty);
       } else {
         label = "🛒 Sold × " + formatQty(m.qty);
         right = "by " + esc(emailShort(m.by));
@@ -2447,12 +2519,11 @@
         "<td>" + formatQty(r.received) + "</td>" +
         "<td>" + formatQty(r.sold) + (r.soldReport > 0 ? '<div class="cell-sub">report ' + formatQty(r.soldReport) + "</div>" : "") + "</td>" +
         '<td class="' + (r.left < 0 ? "left-neg" : "") + '">' + formatQty(r.left) + "</td>" +
-        "<td>" + formatQty(r.reserved) + "</td><td>" + formatQty(r.inbound) + "</td>" +
-        "<td>" + formatQty(r.sold30) + "</td><td>" + days + "</td></tr>";
-      if (open) out += '<tr class="sk-detail-row"><td colspan="8">' + amzDetailRowHtml(r, sid) + "</td></tr>";
+        "<td>" + days + "</td></tr>";
+      if (open) out += '<tr class="sk-detail-row"><td colspan="5">' + amzDetailRowHtml(r, sid) + "</td></tr>";
       return out;
     }).join("");
-    html += '<div class="stock-wrap"><table class="stock"><tr><th>Item</th><th>Received</th><th>Sold</th><th>Left</th><th>Reserved</th><th>Inbound</th><th>Sold 30d</th><th>Days Left</th></tr>' +
+    html += '<div class="stock-wrap"><table class="stock"><tr><th>Item</th><th>Received</th><th>Sold</th><th>Left</th><th>Days Left</th></tr>' +
       body + "</table></div>" +
       '<div class="sk-totals"><span>Total Received: <b>' + formatQty(totReceived) + '</b></span>' +
       '<span>Total Left at Amazon: <b>' + formatQty(totLeft) + "</b></span></div>";
@@ -2465,14 +2536,11 @@
     return html + "</div>";
   }
   function amzDetailRowHtml(r, sid) {
-    var html = '<div class="sk-detail">' +
-      '<div class="sk-sub">📦 Amazon Report (Snapshot)</div>';
-    if (r.lastSnapshotDate) {
-      html += '<div class="mv-row"><span>Last report: Left ' + formatQty(r.lastLeft) + " · Reserved " + formatQty(r.reserved) +
-        " · Inbound " + formatQty(r.inbound) + '</span><span class="mv-note">' + esc(fmtDate(r.lastSnapshotDate)) + "</span></div>";
-    } else {
-      html += '<p class="small mut" style="margin:4px 0 0">No Amazon report imported for this item yet — Left is dispatches minus hand-recorded sales.</p>';
-    }
+    // v20 (owner): the detail shows SALES only — the old snapshot
+    // block (last report Left / Reserved / Inbound) is gone. The
+    // report figures still live on the amzStock record and drive
+    // Sold; they are just not displayed any more.
+    var html = '<div class="sk-detail">';
     if (r.openingReceived > 0) {
       html += '<div class="mv-row"><span>🏁 Opening baseline (Items File): ' + formatQty(r.openingReceived) +
         ' were already at Amazon when counting started</span></div>';
@@ -2532,19 +2600,19 @@
       '<div class="sk-filter"><label>From<input class="finput" id="skFrom" type="date" value="' + esc(rg.from) + '"></label>' +
       '<label>To<input class="finput" id="skTo" type="date" value="' + esc(rg.to) + '"></label>' +
       (rg.active ? '<button class="btn secondary small" id="skClear" type="button">✕ All time</button>' : "") + "</div>" +
-      (rg.active ? '<p class="small mut">Showing In / Sold for ' + (rg.from ? esc(fmtDate(rg.from)) : "the beginning") + " – " + esc(fmtDate(rg.to)) + " · In value at purchase rates. Left, Rate &amp; Value are all-time.</p>" : "");
+      (rg.active ? '<p class="small mut">Showing Received / Sold for ' + (rg.from ? esc(fmtDate(rg.from)) : "the beginning") + " – " + esc(fmtDate(rg.to)) + " · Received value at purchase rates. Left, Rate &amp; Value are all-time.</p>" : "");
     if (!rows.length) html += '<div class="empty">No items yet. Stock appears here from purchases and packed boxes.</div>';
     else {
       var totLeft = 0, totValue = 0;
       var body = rows.map(function (r) {
         totLeft += r.left; totValue += r.stockValue;
-        var inQty = r.inQty, inVal = r.inAmount, soldQty = r.soldQty;
+        var inQty = r.inQty, inVal = r.inAmount, soldQty = r.flowQty;
         if (rg.active) {
           inQty = 0; inVal = 0; soldQty = 0;
           r.movements.forEach(function (m) {
             if (!inStockRange(m.date, rg)) return;
             if (m.kind === "in") { inQty += m.qty; inVal += m.amount; }
-            if (m.kind === "sold") soldQty += m.qty;
+            if (m.kind === "flow") soldQty += m.qty;
           });
         }
         var thumb = itemThumbHtml(r.name);
@@ -2553,17 +2621,17 @@
           '<div class="cell-sub"><button class="link-btn" data-skopen="' + esc(r.name) + '" type="button">' + (open ? "▲ Hide dates" : "📅 Date-wise") + "</button>" +
           (canRecordSale(sid) ? ' · <button class="link-btn" data-saleopen="' + esc(r.name) + '" type="button">🛒 Record Sale</button>' : "") + "</div></td>" +
           "<td>" + formatQty(inQty) + (rg.active ? '<div class="cell-sub">' + fmtR(inVal) + "</div>" : "") + "</td>" +
-          "<td>" + formatQty(r.packedQty) + "</td><td>" + formatQty(soldQty) + "</td>" +
+          "<td>" + formatQty(soldQty) + "</td>" +
           '<td class="' + (r.left < 0 ? "left-neg" : "") + '">' + formatQty(r.left) + "</td>" +
           "<td>" + fmtR(r.avgRate) + "</td><td>" + fmtR(r.stockValue) + "</td></tr>";
-        if (open) out += '<tr class="sk-detail-row"><td colspan="7">' + stockDetailRowHtml(r, sid, rg) + "</td></tr>";
+        if (open) out += '<tr class="sk-detail-row"><td colspan="6">' + stockDetailRowHtml(r, sid, rg) + "</td></tr>";
         return out;
       }).join("");
-      html += '<div class="stock-wrap"><table class="stock"><tr><th>Item</th><th>In</th><th>Packed</th><th>Sold</th><th>Left</th><th>Rate</th><th>Value</th></tr>' +
+      html += '<div class="stock-wrap"><table class="stock"><tr><th>Item</th><th>Received</th><th>Sold</th><th>Left</th><th>Rate</th><th>Value</th></tr>' +
         body + "</table></div>" +
         '<div class="sk-totals"><span>Total Left: <b>' + formatQty(totLeft) + '</b></span><span>Total Stock Value: <b>' + fmtR(totValue) + "</b></span></div>" +
         (rows.some(function (r) { return r.left < 0; })
-          ? '<div class="warn">⚠️ Some items are negative — more was packed/sold than purchased for this store. Check the purchases and boxes.</div>' : "");
+          ? '<div class="warn">⚠️ Some items are negative — more went out in flows than was purchased for this store. Check the purchases and flows.</div>' : "");
     }
     return html + "</div></div>";
   }
@@ -3050,7 +3118,7 @@
         return '<div class="list-row"><div class="lr-top"><span class="lr-title">' + esc(m.itemName) + '</span>' +
           '<span class="lr-amt">Left ' + formatQty(m.row.left) + "</span></div>" +
           '<div class="lr-sub">SKU ' + esc(m.row.sku) + " · " + (m.storeId ? esc(storeName(m.storeId)) : "store: assign the “" + esc(m.prefix) + "” prefix above") +
-          " · Reserved " + formatQty(m.row.reserved) + " · Inbound " + formatQty(m.row.inbound) + "</div></div>";
+          "</div></div>";
       }).join("");
     }
     if (an.unmatched.length) {
@@ -3354,6 +3422,14 @@
     if (isOwner() || isStock()) return true;
     return o.storeId === myStoreId();
   }
+  // Edit / delete an order (v20): the owner, the order's creator,
+  // or the manager of the order's store. The stock role NEVER
+  // edits or deletes orders — view + Mark Received only.
+  function canEditOrder(o) {
+    if (!o || isStock()) return false;
+    if (isOwner()) return true;
+    return o.createdBy === state.user.email || o.storeId === myStoreId();
+  }
   function nextOrderNo() { return 1001 + ordersArr().length; }
   // The exact text sent to the supplier — plain and complete:
   // order number, date, store, one line per item.
@@ -3424,13 +3500,16 @@
       btns += '<span class="small mut" style="align-self:center">⚠ No WhatsApp number saved for this supplier.</span>';
     }
     btns += '<button class="btn secondary small" data-ordcopy="' + o.id + '" type="button">📋 Copy Order</button>';
+    if (canEditOrder(o)) {
+      btns += '<button class="btn secondary small" data-ordedit="' + o.id + '" type="button">✏️ Edit</button>';
+    }
     if (!received && canActOrder(o)) {
       btns += '<button class="btn green small" data-ordrecv="' + o.id + '" type="button">✔ Mark Received</button>';
     }
     if (received && isOwner()) {
       btns += '<button class="btn secondary small" data-ordreopen="' + o.id + '" type="button">↩ Reopen</button>';
     }
-    if (isOwner()) {
+    if (canEditOrder(o)) {
       btns += state.ordDelConfirm === o.id
         ? '<button class="btn red small" data-orddel2="' + o.id + '" type="button">⚠ Tap again to delete</button>'
         : '<button class="btn red small" data-orddel="' + o.id + '" type="button">Delete</button>';
@@ -3440,18 +3519,23 @@
   function ordersView() {
     var d = db();
     if (!state.ordItems.length) state.ordItems = [{ name: "", qty: "" }];
+    // Same two-row layout as the bill lines (v20): item name on
+    // its own full-width row, Qty labelled on the row below.
     var linesHtml = state.ordItems.map(function (it, i) {
       return '<div class="item-line order-line">' +
+        '<div class="line-main">' +
         lineMediaHtml("order", i, it.name) +
         '<div class="combo"><input class="finput od-name combo-input" data-i="' + i + '" placeholder="Item name" autocomplete="off" value="' + esc(it.name) + '">' +
         suggestListHtml("odList" + i) + "</div>" +
-        '<input class="finput od-qty" data-i="' + i + '" type="number" min="0" step="any" placeholder="Qty" value="' + esc(it.qty) + '">' +
-        '<button class="icon-btn od-del" data-i="' + i + '" type="button" title="Remove item">×</button></div>';
+        '<button class="icon-btn od-del" data-i="' + i + '" type="button" title="Remove item">×</button></div>' +
+        '<div class="line-nums one"><label class="ln-field"><span>Qty</span>' +
+        '<input class="finput od-qty" data-i="' + i + '" type="number" min="0" step="any" placeholder="Qty" value="' + esc(it.qty) + '"></label></div>' +
+        "</div>";
     }).join("");
     var list = ordersArr().filter(canSeeOrder)
       .sort(function (a, b) { return String(b.createdAt || "").localeCompare(String(a.createdAt || "")); });
     var html = '<div class="view">' +
-      '<div class="card"><h3>🛒 New Order</h3>' +
+      '<div class="card"><h3>' + (state.ordEditId ? "✏️ Edit Order" : "🛒 New Order") + "</h3>" +
       '<label class="flabel">Store (ordering for)</label>' +
       ((isOwner() || isStock())
         ? storePickHtml("ordStore", d.stores, state.ordStore || d.stores[0].id)
@@ -3461,12 +3545,13 @@
       suggestListHtml("ordSupplierList") + "</div>" +
       '<div id="ordSupWa">' + ordSupWaHtml() + "</div>" +
       '<label class="flabel">Items to Order</label>' +
-      '<div class="line-head order-head" aria-hidden="true"><span></span><span>Item</span><span>Qty</span><span></span></div>' + linesHtml +
+      linesHtml +
       '<input type="file" id="odImgCam" accept="image/*" capture="environment" style="display:none">' +
       '<button class="btn secondary small" id="ordAddItem" type="button">+ Add Item</button>' +
       '<label class="flabel">Date</label><input class="finput" id="ordDate" type="date" value="' + esc(state.ordDate || todayStr()) + '">' +
       '<div id="ordErr"></div>' +
-      '<div class="btn-row"><button class="btn" id="ordSave">Save Order</button></div></div>' +
+      '<div class="btn-row"><button class="btn" id="ordSave">' + (state.ordEditId ? "Save Changes" : "Save Order") + "</button>" +
+      (state.ordEditId ? '<button class="btn secondary" id="ordCancelEdit" type="button">Cancel Edit</button>' : "") + "</div></div>" +
       '<div class="section-title">Orders</div>';
     if (!list.length) html += '<div class="empty"><span class="big">🛒</span>No orders yet.</div>';
     html += list.map(orderCardHtml).join("");
@@ -3542,9 +3627,15 @@
       var quickEl = $("#ordWaNum");
       var quickNum = quickEl ? quickEl.value : "";
       var pre = quickNum ? upsertSupplierWhatsApp(supplier, quickNum) : ensureSupplierCatalogue(supplier);
+      // Order item names deliberately do NOT join the catalogue
+      // (v20: catalogue is explicit — Items Files + Settings only).
+      var editId = state.ordEditId;
       pre.then(function () {
-        return ensureItemCatalogue(items.map(function (it) { return it.name; }));
-      }).then(function () {
+        if (editId) {
+          return D.update("orders", editId, {
+            storeId: storeId, supplier: supplier, items: items, date: state.ordDate || todayStr()
+          }).then(function () { return { id: editId, edited: true }; });
+        }
         return D.add("orders", {
           orderNo: nextOrderNo(), storeId: storeId, supplier: supplier,
           items: items, date: state.ordDate || todayStr(), status: "Pending",
@@ -3552,10 +3643,50 @@
         });
       }).then(function (saved) {
         state.ordItems = [{ name: "", qty: "" }];
-        state.ordSupplier = ""; state.ordDate = null;
-        toast("Order #" + saved.orderNo + " saved ✔ — send it on WhatsApp below");
-        render();
+        state.ordSupplier = ""; state.ordDate = null; state.ordEditId = null;
+        if (saved.edited) {
+          var eo = ordersArr().filter(function (x) { return x.id === saved.id; })[0];
+          toast("Order #" + (eo ? eo.orderNo : "") + " updated ✔");
+          render();
+          return;
+        }
+        // v20 (owner): saving a NEW order sends it in the same
+        // action — when the supplier has a WhatsApp number, stamp
+        // sentAt and open wa.me with the order message right away.
+        // No number saved → the order just saves (the card's
+        // 📲 Send button stays as the re-send route either way).
+        var wa = supplierWhatsApp(supplier);
+        if (wa) {
+          var full = ordersArr().filter(function (x) { return x.id === saved.id; })[0] || saved;
+          toast("Order #" + saved.orderNo + " saved ✔ — WhatsApp khul raha hai…");
+          try { window.open("https://wa.me/" + wa + "?text=" + encodeURIComponent(orderMessage(full)), "_blank"); } catch (e) {}
+          D.update("orders", saved.id, { sentAt: todayStr() }).then(function () { render(); });
+        } else {
+          toast("Order #" + saved.orderNo + " saved ✔");
+          render();
+        }
       });
+    });
+    document.querySelectorAll("[data-ordedit]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var o = ordersArr().filter(function (x) { return x.id === b.getAttribute("data-ordedit"); })[0];
+        if (!o) return;
+        state.ordEditId = o.id;
+        state.ordStore = o.storeId;
+        state.ordSupplier = o.supplier || "";
+        state.ordItems = (o.items || []).map(function (it) { return { name: it.name, qty: String(it.qty) }; });
+        if (!state.ordItems.length) state.ordItems = [{ name: "", qty: "" }];
+        state.ordDate = o.date || todayStr();
+        render();
+        window.scrollTo(0, 0);
+      });
+    });
+    var cancelEdit = $("#ordCancelEdit");
+    if (cancelEdit) cancelEdit.addEventListener("click", function () {
+      state.ordEditId = null;
+      state.ordItems = [{ name: "", qty: "" }];
+      state.ordSupplier = ""; state.ordDate = null;
+      render();
     });
     document.querySelectorAll("[data-ordsend]").forEach(function (a) {
       a.addEventListener("click", function () {
@@ -3659,10 +3790,21 @@
       (d.suppliers || []).map(function (s) {
         var nm = catalogueRecordName(s);
         var num = normWhatsApp(s.whatsapp);
+        // v20 (owner): a supplier WITH a saved number collapses
+        // into the tidy list — name + number + Edit. Only a
+        // supplier still missing its number (or the one being
+        // edited) shows the open input card, so the page is not
+        // one long rush of empty boxes.
+        if (num && state.supEdit !== s.id) {
+          return '<div class="sup-row"><div class="sup-info"><span class="sup-name">' + esc(nm) + '</span>' +
+            '<span class="sup-num">WhatsApp: ' + esc(num) + ' ✔</span></div>' +
+            '<div class="sup-edit"><button class="btn secondary small" data-supedit="' + s.id + '" type="button">✏️ Edit</button></div></div>';
+        }
         return '<div class="sup-row"><div class="sup-info"><span class="sup-name">' + esc(nm) + '</span>' +
           '<span class="sup-num">' + (num ? "WhatsApp: " + esc(num) + " ✔" : "⚠ WhatsApp number not saved") + "</span></div>" +
           '<div class="sup-edit"><input class="finput" data-supwa="' + s.id + '" inputmode="tel" placeholder="e.g. 0821234567" value="' + esc(s.whatsapp || "") + '">' +
-          '<button class="btn secondary small" data-supsave="' + s.id + '" type="button">Save</button></div></div>';
+          '<button class="btn secondary small" data-supsave="' + s.id + '" type="button">Save</button>' +
+          (state.supEdit === s.id ? '<button class="btn secondary small" data-supcancel="' + s.id + '" type="button">Cancel</button>' : "") + "</div></div>";
       }).join("") +
       '<label class="flabel">Add New Supplier</label>' +
       '<input class="finput" id="supNewName" placeholder="Supplier name">' +
@@ -3677,16 +3819,43 @@
           '<input type="file" id="itemsFileInput" accept=".json,application/json" style="display:none">' +
           '<p class="small mut">Owner: ek store ki tayyar Items File (naam + SKU + ASIN + photo + Amazon qty) load karein — pehle preview ayega, phir hi save hoga. Qty us store ke liye item ka opening Amazon baseline ban jati hai.</p>'
         : "") +
+      (isOwner()
+        ? (state.itemFormOpen
+          ? '<div class="item-add-form">' +
+            '<label class="flabel">Item Name</label><input class="finput" id="itemNewName" placeholder="e.g. Bath Gloves">' +
+            '<label class="flabel">Amazon SKU (optional)</label><input class="finput" id="itemNewSku" placeholder="e.g. G.O-BATH-GLOV">' +
+            '<label class="flabel">ASIN (optional)</label><input class="finput" id="itemNewAsin" placeholder="e.g. B0HTJ3BRMC">' +
+            '<label class="flabel">Store</label>' + storePickHtml("itemNewStore", d.stores, "ALL", { includeAll: true, allLabel: "All Stores" }) +
+            '<div id="itemNewErr"></div>' +
+            '<div class="btn-row"><button class="btn" id="itemNewSave" type="button">Save Item</button>' +
+            '<button class="btn secondary" id="itemNewCancel" type="button">Cancel</button></div></div>'
+          : '<div class="btn-row"><button class="btn secondary" id="itemAddOpen" type="button">＋ Add Item</button></div>' +
+            '<p class="small mut">Catalogue sirf yahin se banta hai — Items File se, ya yahan Add Item se. Bill/box/order me likha naam khud catalogue me nahi jata.</p>')
+        : "") +
       (d.items || []).map(function (it) {
         var nm = catalogueRecordName(it);
         var thumb = it.image ? itemThumbHtml(nm) : '<span class="if-ph">📦</span>';
-        return '<div class="sup-row item-sku-row"><div class="item-sku-main">' + thumb +
+        var main = '<div class="sup-row item-sku-row"><div class="item-sku-main">' + thumb +
           '<div class="sup-info"><span class="sup-name">' + esc(nm) + '</span>' +
           '<span class="sup-num">' + (it.sku ? "SKU: " + esc(it.sku) + " ✔" : "⚠ SKU not saved") +
           (it.asin ? " · ASIN: " + esc(it.asin) : "") +
-          " · " + (it.storeId ? "🏪 " + esc(storeName(it.storeId)) + " only" : "All stores") + "</span></div></div>" +
-          '<div class="sup-edit"><input class="finput" data-itemsku="' + it.id + '" placeholder="e.g. G.O-BATH-GLOV" value="' + esc(it.sku || "") + '">' +
-          '<button class="btn secondary small" data-itemskusave="' + it.id + '" type="button">Save</button></div></div>';
+          " · " + (it.storeId ? "🏪 " + esc(storeName(it.storeId)) + " only" : "All stores") + "</span></div></div>";
+        // v20: saved items live in this tidy list. The SKU input
+        // opens only for the item being edited; the owner can
+        // DELETE an item (two-tap confirm) — deleting removes
+        // only the catalogue entry, never any bill/box history.
+        if (state.itemEdit === it.id) {
+          return main +
+            '<div class="sup-edit"><input class="finput" data-itemsku="' + it.id + '" placeholder="e.g. G.O-BATH-GLOV" value="' + esc(it.sku || "") + '">' +
+            '<button class="btn secondary small" data-itemskusave="' + it.id + '" type="button">Save</button>' +
+            '<button class="btn secondary small" data-itemcancel="' + it.id + '" type="button">Cancel</button></div></div>';
+        }
+        var delBtn = !isOwner() ? ""
+          : state.itemDelConfirm === it.id
+            ? '<button class="btn red small" data-itemdel2="' + it.id + '" type="button">⚠ Tap again to delete</button>'
+            : '<button class="btn red small" data-itemdel="' + it.id + '" type="button">Delete</button>';
+        return main +
+          '<div class="sup-edit"><button class="btn secondary small" data-itemedit="' + it.id + '" type="button">✏️ Edit SKU</button>' + delBtn + "</div></div>";
       }).join("") + "</div>" +
 
       '<div class="card"><h3>📊 Data</h3>' +
@@ -3755,9 +3924,16 @@
         var num = normWhatsApp(inp ? inp.value : "");
         if (!num) { toast("Enter a valid WhatsApp number"); return; }
         D.update("suppliers", id, { whatsapp: num }).then(function () {
+          state.supEdit = null; // saved → the row joins the tidy list
           toast("Supplier WhatsApp saved ✔"); render();
         });
       });
+    });
+    document.querySelectorAll("[data-supedit]").forEach(function (b) {
+      b.addEventListener("click", function () { state.supEdit = b.getAttribute("data-supedit"); render(); });
+    });
+    document.querySelectorAll("[data-supcancel]").forEach(function (b) {
+      b.addEventListener("click", function () { state.supEdit = null; render(); });
     });
     var supAdd = $("#supAdd");
     if (supAdd) supAdd.addEventListener("click", function () {
@@ -3774,9 +3950,50 @@
         var inp = document.querySelector('[data-itemsku="' + id + '"]');
         var sku = inp ? inp.value.trim() : "";
         D.update("items", id, { sku: sku }).then(function () {
+          state.itemEdit = null; // saved → back into the tidy list
           toast("Item SKU saved ✔"); render();
         });
       });
+    });
+    document.querySelectorAll("[data-itemedit]").forEach(function (b) {
+      b.addEventListener("click", function () { state.itemEdit = b.getAttribute("data-itemedit"); render(); });
+    });
+    document.querySelectorAll("[data-itemcancel]").forEach(function (b) {
+      b.addEventListener("click", function () { state.itemEdit = null; render(); });
+    });
+    // Owner-only catalogue delete (two-tap confirm, same pattern
+    // as orders/funds): removes ONLY the items record — bills,
+    // boxes, flows and stock history keep the name as text.
+    document.querySelectorAll("[data-itemdel]").forEach(function (b) {
+      b.addEventListener("click", function () { state.itemDelConfirm = b.getAttribute("data-itemdel"); render(); });
+    });
+    document.querySelectorAll("[data-itemdel2]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var id = b.getAttribute("data-itemdel2");
+        state.itemDelConfirm = null;
+        D.remove("items", id).then(function () { toast("Item deleted from catalogue ✔"); render(); });
+      });
+    });
+    var itemAddOpen = $("#itemAddOpen");
+    if (itemAddOpen) itemAddOpen.addEventListener("click", function () { state.itemFormOpen = true; render(); });
+    var itemNewCancel = $("#itemNewCancel");
+    if (itemNewCancel) itemNewCancel.addEventListener("click", function () { state.itemFormOpen = false; render(); });
+    if (state.itemFormOpen) bindStorePicker("itemNewStore");
+    var itemNewSave = $("#itemNewSave");
+    if (itemNewSave) itemNewSave.addEventListener("click", function () {
+      var name = cleanName($("#itemNewName").value);
+      var sku = $("#itemNewSku").value.trim();
+      var asin = $("#itemNewAsin").value.trim();
+      var sidVal = pickVal("itemNewStore");
+      if (!name) { $("#itemNewErr").innerHTML = '<div class="err">Enter the item name.</div>'; return; }
+      if (itemRecord(name)) { $("#itemNewErr").innerHTML = '<div class="err">That item already exists in the list below.</div>'; return; }
+      D.add("items", { name: name, sku: sku, asin: asin, image: "",
+        storeId: (!sidVal || sidVal === "ALL") ? null : sidVal,
+        addedBy: state.user.email })
+        .then(function () {
+          state.itemFormOpen = false; // saved → form collapses, item joins the list
+          toast("Item added ✔"); render();
+        });
     });
     var ifBtn = $("#itemsFileBtn"), ifInp = $("#itemsFileInput");
     if (ifBtn && ifInp) {
@@ -3936,14 +4153,14 @@
         money = [10];
       }
       if (sec.key === "stock") {
-        aoa = [["Store", "Item", "In", "Packed", "Sold", "Left", "Avg Rate", "Stock Value"]];
+        aoa = [["Store", "Item", "Received", "Sold", "Left", "Avg Rate", "Stock Value"]];
         expStores(scope).forEach(function (s) {
           stockDetail(s.id).forEach(function (r) {
-            aoa.push([s.name, r.name, r.inQty, r.packedQty, r.soldQty, r.left,
+            aoa.push([s.name, r.name, r.inQty, r.flowQty, r.left,
               Math.round(r.avgRate * 100) / 100, Math.round(r.stockValue * 100) / 100]);
           });
         });
-        money = [6, 7];
+        money = [5, 6];
       }
       out.push({ key: sec.key, title: sec.label, sheet: sec.sheet, aoa: aoa, money: money });
     });

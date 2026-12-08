@@ -32,9 +32,15 @@
   function cleanCatalogueName(value) {
     return String(value == null ? "" : value).replace(/\s+/g, " ").trim();
   }
-  // The item catalogue is a de-duplicated master list of names.
-  // Seed/migration order is stable: purchase items first, then the
-  // contents of packed boxes, with case-insensitive de-duplication.
+  // LEGACY (pre-v20): the catalogue used to be DERIVED from
+  // purchases + boxes — every name on a bill or in a box joined
+  // the master list automatically. Since v20 the catalogue is
+  // EXPLICIT only (Items File loads + items the owner adds in
+  // Settings): transaction history must never (re)create entries,
+  // or a name the owner deleted (e.g. "Laptop Table", still named
+  // inside old boxes) would resurrect on the next load. This
+  // builder is kept exported for old tests/tools only; nothing
+  // in the runtime calls it any more.
   function buildItemCatalogue(purchases, boxes) {
     var seen = {}, out = [];
     function push(rawName) {
@@ -52,25 +58,6 @@
     });
     return out;
   }
-  function mergeItemCatalogue(db) {
-    var changed = false;
-    if (!db) return false;
-    if (!Array.isArray(db.items)) { db.items = []; changed = true; }
-    var seen = {};
-    db.items.forEach(function (rec) {
-      var name = cleanCatalogueName(typeof rec === "string" ? rec : rec && rec.name);
-      if (name) seen[name.toLowerCase()] = true;
-    });
-    buildItemCatalogue(db.purchases || [], db.boxes || []).forEach(function (rec) {
-      var key = rec.name.toLowerCase();
-      if (seen[key]) return;
-      seen[key] = true;
-      db.items.push({ id: uid("item"), name: rec.name, addedBy: rec.addedBy, image: "", sku: "", asin: "", storeId: null });
-      changed = true;
-    });
-    return changed;
-  }
-
   /* ------------------------- SEED DATA ------------------------- */
   function seedData() {
     var users = [
@@ -102,12 +89,13 @@
     // totalling R81,824, one T.G funds entry, one Abc purchase, 10
     // G.O boxes) was removed from the seed after the live books were
     // zeroed by hand, so a rebuild now comes up zeroed directly.
-    // The catalogue derives from purchases/boxes, so it also starts
-    // empty; the real G.O items arrive via the items file (§ guide).
+    // The catalogue also starts EMPTY: since v20 it is explicit
+    // only — the real G.O items arrive via the items file (§ guide)
+    // or are added by the owner in Settings.
     var funds = [];
     var purchases = [];
     var boxes = [];
-    var items = buildItemCatalogue(purchases, boxes);
+    var items = [];
     return {
       users: users, stores: stores, suppliers: suppliers, items: items, funds: funds,
       purchases: purchases, transfers: [], requests: [], dues: [], boxes: boxes,
@@ -182,9 +170,15 @@
     return out;
   }
 
-  // Stock per store: In = purchases bought FOR the store,
-  // Out = quantities packed into that store's boxes, Sold =
-  // quantities recorded as sales. Left = In − Out − Sold.
+  // Stock per store — the PHYSICAL godown lens: In = purchases
+  // bought FOR the store, Out = quantities packed into that
+  // store's boxes (any box: once packed, it has left the shelf),
+  // Sold = quantities recorded as sales. Left = In − Out − Sold.
+  // This helper backs the low-stock reminders and the Pack a Box
+  // negative-stock guard, where the physical lens is the right
+  // one. The Stock PAGE table deliberately uses the owner's
+  // accounting lens instead (Received = purchases, Sold = what
+  // went out in COMPLETED flows) — see stockDetail in app.js.
   function computeStock(db, storeId) {
     var map = {};
     function row(name) {
@@ -274,9 +268,13 @@
         this._db = seedData(); // node / non-browser (tests)
       }
       // Migrations: databases saved before waybills/flows and
-      // before the item catalogue existed.
+      // before the item catalogue existed. NOTE (v20): the
+      // catalogue is NOT back-filled from purchases/boxes any
+      // more — it is explicit only, so a deleted item stays
+      // deleted. Only the array's existence is guaranteed here.
       var changed = false;
       if (!Array.isArray(this._db.flows)) { this._db.flows = []; changed = true; }
+      if (!Array.isArray(this._db.items)) { this._db.items = []; changed = true; }
       if (!Array.isArray(this._db.orders)) { this._db.orders = []; changed = true; }
       if (!Array.isArray(this._db.sales)) { this._db.sales = []; changed = true; }
       if (!Array.isArray(this._db.amzSales)) { this._db.amzSales = []; changed = true; }
@@ -286,7 +284,6 @@
       if (!this._db.settings.amzPrefixes || typeof this._db.settings.amzPrefixes !== "object") {
         this._db.settings.amzPrefixes = {}; changed = true;
       }
-      if (mergeItemCatalogue(this._db)) changed = true;
       if (changed) this._save();
       return Promise.resolve();
     },
@@ -339,8 +336,6 @@
         ? Promise.resolve()
         : firebase.auth().signInAnonymously();
       return authReady.then(function () { return self._loadAll(); }).then(function () {
-        return self._ensureItemCatalogue();
-      }).then(function () {
         // Seed Firestore on first run if it is empty.
         if (!self._cache.stores.length) return self._seedRemote();
         return null;
@@ -360,33 +355,6 @@
         if (d.exists) cache.settings = d.data();
       }));
       return Promise.all(jobs).then(function () { self._cache = cache; });
-    },
-    _ensureItemCatalogue: function () {
-      // Existing Firestore databases predate the items collection.
-      // Derive any missing names from purchases/boxes and persist
-      // them; failures leave the in-memory catalogue usable.
-      if (!this._cache) return Promise.resolve();
-      if (!Array.isArray(this._cache.items)) this._cache.items = [];
-      var seen = {};
-      this._cache.items.forEach(function (rec) {
-        var name = cleanCatalogueName(typeof rec === "string" ? rec : rec && rec.name);
-        if (name) seen[name.toLowerCase()] = true;
-      });
-      var missing = [];
-      buildItemCatalogue(this._cache.purchases || [], this._cache.boxes || []).forEach(function (rec) {
-        var key = rec.name.toLowerCase();
-        if (seen[key]) return;
-        seen[key] = true;
-        var copy = { id: uid("item"), name: rec.name, addedBy: rec.addedBy, image: "", sku: "", asin: "", storeId: null };
-        this._cache.items.push(copy);
-        missing.push(copy);
-      }, this);
-      if (!missing.length) return Promise.resolve();
-      var batch = this._fs.batch();
-      missing.forEach(function (rec) {
-        batch.set(this._fs.collection("items").doc(rec.id), stripId(rec));
-      }, this);
-      return batch.commit().catch(function () {});
     },
     _seedRemote: function () {
       var self = this, seed = seedData(), batch = this._fs.batch();

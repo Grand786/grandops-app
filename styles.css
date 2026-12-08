@@ -109,14 +109,39 @@ label.flabel:first-child{margin-top:0}
 textarea.finput{resize:vertical; min-height:64px}
 .item-line{display:grid; grid-template-columns:1fr 64px 92px 34px; gap:7px; margin-bottom:8px; align-items:center}
 .item-line .finput{padding:9px 10px; min-width:0}
-.bill-line{grid-template-columns:44px minmax(0,1fr) 58px 76px 72px 34px}
 .box-line{grid-template-columns:44px minmax(0,1fr) 84px 34px}
-.order-line{grid-template-columns:44px minmax(0,1fr) 84px 34px}
+/* v20 two-row item lines (bill + order): the item NAME gets its
+   own full-width row so long names and the suggestion list are
+   fully readable; Qty / Rate / Total sit labelled underneath. */
+.bill-line,.order-line{display:block; background:#fafaff; border:1px solid #eef0fa;
+  border-radius:12px; padding:10px}
+.line-main{display:flex; align-items:center; gap:7px}
+.line-main .combo{flex:1; min-width:0}
+.line-main .icon-btn{flex:0 0 auto; width:34px}
+.line-nums{display:grid; grid-template-columns:1fr 1fr 1fr; gap:7px; margin-top:8px}
+.line-nums.one{grid-template-columns:120px}
+.ln-field{display:block; min-width:0}
+.ln-field>span{display:block; font-size:10px; font-weight:800; letter-spacing:.6px;
+  text-transform:uppercase; color:var(--muted); margin-bottom:3px}
 .line-head{display:grid; grid-template-columns:44px minmax(0,1fr) 58px 76px 72px 34px; gap:7px;
   padding:0 1px 4px; font-size:10.5px; font-weight:800; letter-spacing:.7px;
   text-transform:uppercase; color:var(--muted)}
 .line-head.box-head{grid-template-columns:44px minmax(0,1fr) 84px 34px}
-.line-head.order-head{grid-template-columns:44px minmax(0,1fr) 84px 34px}
+/* Header + login logo (v20) */
+.brand-logo{width:34px; height:34px; border-radius:9px; vertical-align:-10px; margin-right:9px;
+  box-shadow:0 2px 8px rgba(0,0,0,.25); background:#fff}
+.login-logo{display:block; width:64px; height:64px; border-radius:16px; margin:0 auto 10px;
+  box-shadow:0 8px 22px rgba(76,29,149,.3)}
+/* Pack a Box: all-items tap list (v20) */
+.item-pick{display:flex; flex-wrap:wrap; gap:8px; margin:2px 0 4px}
+.item-chip{display:inline-flex; align-items:center; gap:7px; border:1.5px solid #e2e4f0;
+  background:#fff; border-radius:999px; padding:4px 12px 4px 5px;
+  font-weight:700; font-size:13px; color:var(--ink)}
+.item-chip:active{transform:scale(.96); border-color:var(--indigo)}
+.item-chip .item-thumb{width:28px; height:28px; border-radius:50%}
+/* Settings: add-item form (v20) */
+.item-add-form{border:1.5px dashed #c7d2fe; border-radius:12px; padding:4px 12px 12px;
+  margin-bottom:10px; background:#fafaff}
 /* Item photo: catalogue thumbnail + attach/change button on lines */
 .line-media{display:flex; align-items:center; gap:4px; min-width:0}
 .item-thumb{width:36px; height:36px; object-fit:cover; border-radius:9px; flex:0 0 auto;
