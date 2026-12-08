@@ -29,6 +29,47 @@
       Math.random().toString(36).slice(2, 8);
   }
   function nowISO() { return new Date().toISOString(); }
+  function cleanCatalogueName(value) {
+    return String(value == null ? "" : value).replace(/\s+/g, " ").trim();
+  }
+  // The item catalogue is a de-duplicated master list of names.
+  // Seed/migration order is stable: purchase items first, then the
+  // contents of packed boxes, with case-insensitive de-duplication.
+  function buildItemCatalogue(purchases, boxes) {
+    var seen = {}, out = [];
+    function push(rawName) {
+      var name = cleanCatalogueName(rawName);
+      var key = name.toLowerCase();
+      if (!name || seen[key]) return;
+      seen[key] = true;
+      out.push({ id: "item_" + (out.length + 1), name: name, addedBy: "officecentral786@gmail.com" });
+    }
+    (purchases || []).forEach(function (p) {
+      (p.items || []).forEach(function (it) { push(typeof it === "string" ? it : it && it.name); });
+    });
+    (boxes || []).forEach(function (b) {
+      parseBoxItems(b && b.items).forEach(function (it) { push(it.name); });
+    });
+    return out;
+  }
+  function mergeItemCatalogue(db) {
+    var changed = false;
+    if (!db) return false;
+    if (!Array.isArray(db.items)) { db.items = []; changed = true; }
+    var seen = {};
+    db.items.forEach(function (rec) {
+      var name = cleanCatalogueName(typeof rec === "string" ? rec : rec && rec.name);
+      if (name) seen[name.toLowerCase()] = true;
+    });
+    buildItemCatalogue(db.purchases || [], db.boxes || []).forEach(function (rec) {
+      var key = rec.name.toLowerCase();
+      if (seen[key]) return;
+      seen[key] = true;
+      db.items.push({ id: uid("item"), name: rec.name, addedBy: rec.addedBy });
+      changed = true;
+    });
+    return changed;
+  }
 
   /* ------------------------- SEED DATA ------------------------- */
   function seedData() {
@@ -84,8 +125,9 @@
       box("b_9",  "2026-11-24", "B13",  3.4,  35, 20, 25, "Astronaut Projector x13"),
       box("b_10", "2026-11-24", "B1-3", 23,   35, 24, 39, "46pc Socket x24")
     ];
+    var items = buildItemCatalogue(purchases, boxes);
     return {
-      users: users, stores: stores, suppliers: suppliers, funds: funds,
+      users: users, stores: stores, suppliers: suppliers, items: items, funds: funds,
       purchases: purchases, transfers: [], requests: [], dues: [], boxes: boxes,
       flows: [],
       settings: { stockEmail: "bula16022008@gmail.com" }
@@ -125,10 +167,29 @@
     };
   }
 
-  // Parse box item text: one item per line, "ITEM NAME X 5" / "ITEM NAME x5".
-  function parseBoxItems(text) {
+  // Parse box items. New boxes store an array of {name, qty} plus
+  // an itemsText rendering; older boxes store the text itself.
+  // Both shapes (and a mixture inside an array) are accepted here.
+  function parseBoxItems(items) {
+    if (Array.isArray(items)) {
+      var parsed = [];
+      items.forEach(function (it) {
+        if (it && typeof it === "object") {
+          var name = cleanCatalogueName(it.name);
+          if (name) parsed.push({ name: name, qty: parseFloat(it.qty) || 0 });
+        } else {
+          parsed = parsed.concat(parseBoxItems(String(it || "")));
+        }
+      });
+      return parsed;
+    }
+    if (items && typeof items === "object") {
+      if (items.itemsText) return parseBoxItems(items.itemsText);
+      if (items.items) return parseBoxItems(items.items);
+      return [];
+    }
     var out = [];
-    String(text || "").split(/\n|,/).forEach(function (line) {
+    String(items || "").split(/\n|,/).forEach(function (line) {
       line = line.trim();
       if (!line) return;
       var m = line.match(/^(.*?)[\s]*[xX×]\s*(\d+(?:\.\d+)?)\s*$/);
@@ -181,8 +242,12 @@
       } else {
         this._db = seedData(); // node / non-browser (tests)
       }
-      // Migration: databases saved before waybills/flows existed.
-      if (!Array.isArray(this._db.flows)) { this._db.flows = []; this._save(); }
+      // Migrations: databases saved before waybills/flows and
+      // before the item catalogue existed.
+      var changed = false;
+      if (!Array.isArray(this._db.flows)) { this._db.flows = []; changed = true; }
+      if (mergeItemCatalogue(this._db)) changed = true;
+      if (changed) this._save();
       return Promise.resolve();
     },
     _save: function () {
@@ -234,15 +299,17 @@
         ? Promise.resolve()
         : firebase.auth().signInAnonymously();
       return authReady.then(function () { return self._loadAll(); }).then(function () {
+        return self._ensureItemCatalogue();
+      }).then(function () {
         // Seed Firestore on first run if it is empty.
         if (!self._cache.stores.length) return self._seedRemote();
         return null;
       }).then(function () { self._flushQueue(); });
     },
     _loadAll: function () {
-      var self = this, colls = ["users", "stores", "suppliers", "funds", "purchases",
+      var self = this, colls = ["users", "stores", "suppliers", "items", "funds", "purchases",
         "transfers", "requests", "dues", "boxes", "flows"];
-      var cache = { settings: { stockEmail: "bula16022008@gmail.com" } };
+      var cache = { settings: { stockEmail: "bula16022008@gmail.com" }, items: [] };
       var jobs = colls.map(function (c) {
         return self._fs.collection(c).get().then(function (snap) {
           cache[c] = snap.docs.map(function (d) { return Object.assign({ id: d.id }, d.data()); });
@@ -253,9 +320,36 @@
       }));
       return Promise.all(jobs).then(function () { self._cache = cache; });
     },
+    _ensureItemCatalogue: function () {
+      // Existing Firestore databases predate the items collection.
+      // Derive any missing names from purchases/boxes and persist
+      // them; failures leave the in-memory catalogue usable.
+      if (!this._cache) return Promise.resolve();
+      if (!Array.isArray(this._cache.items)) this._cache.items = [];
+      var seen = {};
+      this._cache.items.forEach(function (rec) {
+        var name = cleanCatalogueName(typeof rec === "string" ? rec : rec && rec.name);
+        if (name) seen[name.toLowerCase()] = true;
+      });
+      var missing = [];
+      buildItemCatalogue(this._cache.purchases || [], this._cache.boxes || []).forEach(function (rec) {
+        var key = rec.name.toLowerCase();
+        if (seen[key]) return;
+        seen[key] = true;
+        var copy = { id: uid("item"), name: rec.name, addedBy: rec.addedBy };
+        this._cache.items.push(copy);
+        missing.push(copy);
+      }, this);
+      if (!missing.length) return Promise.resolve();
+      var batch = this._fs.batch();
+      missing.forEach(function (rec) {
+        batch.set(this._fs.collection("items").doc(rec.id), stripId(rec));
+      }, this);
+      return batch.commit().catch(function () {});
+    },
     _seedRemote: function () {
       var self = this, seed = seedData(), batch = this._fs.batch();
-      ["users", "stores", "suppliers", "funds", "purchases", "transfers", "requests", "dues", "boxes", "flows"]
+      ["users", "stores", "suppliers", "items", "funds", "purchases", "transfers", "requests", "dues", "boxes", "flows"]
         .forEach(function (c) {
           seed[c].forEach(function (rec) {
             var copy = Object.assign({}, rec), id = copy.id; delete copy.id;
@@ -369,6 +463,7 @@
     computeStoreStats: computeStoreStats,
     computeStock: computeStock,
     parseBoxItems: parseBoxItems,
+    buildItemCatalogue: buildItemCatalogue,
     makeBillNo: makeBillNo,
     uid: uid
   };

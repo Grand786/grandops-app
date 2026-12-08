@@ -18,7 +18,10 @@
     dueStoreId: "ALL",
     purchaseSearch: "",
     payMode: "Cash",
-    billItems: [{ name: "", qty: "", amount: "" }],
+    billItems: [{ name: "", qty: "", rate: "", amount: "" }],
+    boxItems: [{ name: "", qty: "" }],
+    boxForm: null,        // Pack a Box field values kept across item-row re-renders
+    boxFormDay: null,
     boxWarn: null,        // {items:[...]} pending box confirmation
     flowOpenId: null,     // flow (waybill) whose detail is open in the Boxes tab
     flowJustMade: null,   // id of the most recently completed flow (highlighted in the list)
@@ -176,6 +179,136 @@
         if (onChange) onChange(v);
       });
     });
+  }
+
+  /* ---------------- item & supplier catalogues ----------------
+     Suppliers remain the existing suppliers collection. Items use
+     the items collection from data.js. Suggestions are fed by the
+     catalogue first and then by names already used on bills/boxes,
+     so an older database still suggests everything it knows.
+     A genuinely new name is written to its catalogue on save. */
+  function cleanName(value) {
+    return String(value == null ? "" : value).replace(/\s+/g, " ").trim();
+  }
+  function catalogueRecordName(rec) {
+    return cleanName(typeof rec === "string" ? rec : rec && rec.name);
+  }
+  function uniqueNames(names) {
+    var seen = {}, out = [];
+    (names || []).forEach(function (raw) {
+      var name = cleanName(raw), key = name.toLowerCase();
+      if (!name || seen[key]) return;
+      seen[key] = true; out.push(name);
+    });
+    return out;
+  }
+  function supplierNames() {
+    var d = db(), names = [];
+    (d.suppliers || []).forEach(function (s) { names.push(catalogueRecordName(s)); });
+    (d.purchases || []).forEach(function (p) { names.push(p.supplier); });
+    return uniqueNames(names);
+  }
+  function itemNames() {
+    var d = db(), names = [];
+    (d.items || []).forEach(function (it) { names.push(catalogueRecordName(it)); });
+    (d.purchases || []).forEach(function (p) {
+      (p.items || []).forEach(function (it) { names.push(typeof it === "string" ? it : it && it.name); });
+    });
+    (d.boxes || []).forEach(function (b) {
+      D.parseBoxItems(b.items).forEach(function (it) { names.push(it.name); });
+    });
+    return uniqueNames(names);
+  }
+  function matchingNames(names, query, limit) {
+    var q = cleanName(query).toLowerCase(), lim = limit || 8;
+    if (!q) return names.slice(0, lim);
+    var starts = [], contains = [];
+    names.forEach(function (name) {
+      var low = name.toLowerCase();
+      if (low.indexOf(q) === 0) starts.push(name);
+      else if (low.indexOf(q) >= 0) contains.push(name);
+    });
+    return starts.concat(contains).slice(0, lim);
+  }
+  function suggestListHtml(id) {
+    return '<div class="suggest-list" id="' + id + '" role="listbox" hidden></div>';
+  }
+  function bindAutocomplete(input, list, namesFn, onPick) {
+    if (!input || !list) return;
+    var picked = false;
+    function close() { list.hidden = true; list.innerHTML = ""; }
+    function open() {
+      var matches = matchingNames(namesFn(), input.value);
+      if (!matches.length) { close(); return; }
+      list.innerHTML = matches.map(function (name) {
+        return '<button type="button" class="suggest-item" role="option" data-suggest="' + esc(name) + '">' + esc(name) + "</button>";
+      }).join("");
+      list.hidden = false;
+      list.querySelectorAll("[data-suggest]").forEach(function (btn) {
+        function choose(e) {
+          if (e) e.preventDefault();
+          if (picked && input.value === btn.getAttribute("data-suggest")) return;
+          picked = true;
+          input.value = btn.getAttribute("data-suggest");
+          close();
+          if (onPick) onPick(input.value);
+          setTimeout(function () { picked = false; }, 0);
+        }
+        btn.addEventListener("mousedown", choose);
+        btn.addEventListener("click", choose);
+      });
+    }
+    input.addEventListener("input", open);
+    input.addEventListener("focus", open);
+    input.addEventListener("blur", function () { setTimeout(close, 140); });
+    input.addEventListener("keydown", function (e) { if (e.key === "Escape") close(); });
+  }
+  function ensureSupplierCatalogue(name) {
+    var clean = cleanName(name);
+    if (!clean) return Promise.resolve(null);
+    var exists = (db().suppliers || []).some(function (s) {
+      return catalogueRecordName(s).toLowerCase() === clean.toLowerCase();
+    });
+    if (exists) return Promise.resolve(null);
+    return D.add("suppliers", { name: clean, addedBy: state.user ? state.user.email : "" });
+  }
+  function ensureItemCatalogue(names) {
+    var wanted = uniqueNames(names);
+    return wanted.reduce(function (chain, name) {
+      return chain.then(function () {
+        var exists = (db().items || []).some(function (it) {
+          return catalogueRecordName(it).toLowerCase() === name.toLowerCase();
+        });
+        if (exists) return null;
+        return D.add("items", { name: name, addedBy: state.user ? state.user.email : "" });
+      });
+    }, Promise.resolve());
+  }
+  function purchaseItemRate(it) {
+    var rate = parseFloat(it && it.rate);
+    if (isFinite(rate)) return rate;
+    var qty = parseFloat(it && it.qty) || 0;
+    return qty ? (parseFloat(it && it.amount) || 0) / qty : 0;
+  }
+  function billLineAmount(it) {
+    var qty = parseFloat(it && it.qty) || 0;
+    var rate = parseFloat(it && it.rate);
+    if (!isFinite(rate)) rate = purchaseItemRate(it);
+    return Math.round(qty * rate * 100) / 100;
+  }
+  function formatQty(qty) {
+    var n = parseFloat(qty) || 0;
+    return Number.isInteger(n) ? String(n) : String(Math.round(n * 1000) / 1000);
+  }
+  function boxItemsText(box) {
+    if (!box) return "";
+    if (box.itemsText) return String(box.itemsText);
+    if (Array.isArray(box.items)) {
+      return D.parseBoxItems(box.items).map(function (it) {
+        return it.name + " x " + formatQty(it.qty);
+      }).join("\n");
+    }
+    return String(box.items || "");
   }
 
   /* ---------------- auth ---------------- */
@@ -462,17 +595,16 @@
     var d = db();
     var payingId = isOwner() ? (state.pfStore || d.stores[0].id) : myStoreId();
     var st = D.computeStoreStats(d, payingId);
-    var supOpts = d.suppliers.map(function (s) {
-      return '<option value="' + esc(s.name) + '"' + (s.name === state.pfSupplier ? " selected" : "") + ">" + esc(s.name) + "</option>";
-    }).join("");
     var itemsHtml = state.billItems.map(function (it, i) {
-      return '<div class="item-line">' +
-        '<input class="finput bi-name" data-i="' + i + '" placeholder="Item name" value="' + esc(it.name) + '">' +
-        '<input class="finput bi-qty" data-i="' + i + '" type="number" min="0" placeholder="Qty" value="' + esc(it.qty) + '">' +
-        '<input class="finput bi-amt" data-i="' + i + '" type="number" min="0" placeholder="Amount" value="' + esc(it.amount) + '">' +
-        '<button class="icon-btn bi-del" data-i="' + i + '" title="Remove item">×</button></div>';
+      return '<div class="item-line bill-line">' +
+        '<div class="combo"><input class="finput bi-name combo-input" data-i="' + i + '" placeholder="Item name" autocomplete="off" value="' + esc(it.name) + '">' +
+        suggestListHtml("biList" + i) + "</div>" +
+        '<input class="finput bi-qty" data-i="' + i + '" type="number" min="0" step="any" placeholder="Qty" value="' + esc(it.qty) + '">' +
+        '<input class="finput bi-rate" data-i="' + i + '" type="number" min="0" step="any" placeholder="Rate" value="' + esc(it.rate != null && it.rate !== "" ? it.rate : (it.amount !== "" && it.amount != null && parseFloat(it.qty) ? purchaseItemRate(it) : "")) + '">' +
+        '<div class="line-total bi-total" data-i="' + i + '" aria-label="Line total">' + fmtR(billLineAmount(it)) + "</div>" +
+        '<button class="icon-btn bi-del" data-i="' + i + '" type="button" title="Remove item">×</button></div>';
     }).join("");
-    var total = state.billItems.reduce(function (a, i) { return a + (parseFloat(i.amount) || 0); }, 0);
+    var total = state.billItems.reduce(function (a, i) { return a + billLineAmount(i); }, 0);
 
     return '<div class="view">' +
       (st ? '<button class="store-row" id="pfStoreCard"><span class="avatar">' + esc(initials(st.store.name)) + '</span>' +
@@ -485,11 +617,12 @@
                  : '<input class="finput" value="' + esc(storeName(payingId)) + '" disabled>') +
       '<label class="flabel">Date</label><input class="finput" id="pfDate" type="date" value="' + ((state.pfDate && state.pfDateDay === todayStr()) ? state.pfDate : todayStr()) + '">' +
       '<label class="flabel">Bought For Store (stock goes here)</label>' + storePickHtml("pfFor", d.stores, state.pfFor || payingId) +
-      '<label class="flabel">Supplier (Shop)</label><div style="display:flex;gap:8px">' +
-        '<select class="finput" id="pfSupplier" style="flex:1">' + supOpts + '</select>' +
-        '<button class="btn secondary small" id="pfNewSup" type="button">+ New</button></div>' +
-      '<div id="pfSupNew"></div>' +
-      '<label class="flabel">Items in this Bill</label>' + itemsHtml +
+      '<label class="flabel">Supplier (Shop)</label><div class="combo">' +
+        '<input class="finput combo-input" id="pfSupplier" placeholder="Type supplier name" autocomplete="off" value="' + esc(state.pfSupplier || "") + '">' +
+        suggestListHtml("pfSupplierList") + "</div>" +
+      '<p class="small mut" style="margin:6px 2px 0">Start typing to choose a saved supplier — a new name is saved with the bill.</p>' +
+      '<label class="flabel">Items in this Bill</label>' +
+      '<div class="line-head" aria-hidden="true"><span>Item</span><span>Qty</span><span>Rate</span><span>Total</span><span></span></div>' + itemsHtml +
       '<button class="btn secondary small" id="pfAddItem" type="button">+ Add Item</button>' +
       '<div class="bill-total"><span>Bill Total</span><span>' + fmtR(total) + "</span></div>" +
       '<label class="flabel">Payment</label><div class="toggle" id="pfPayToggle">' +
@@ -518,8 +651,15 @@
     state.billItems = state.billItems.map(function (it, i) {
       var n = document.querySelector('.bi-name[data-i="' + i + '"]');
       var q = document.querySelector('.bi-qty[data-i="' + i + '"]');
-      var a = document.querySelector('.bi-amt[data-i="' + i + '"]');
-      return { name: n ? n.value : it.name, qty: q ? q.value : it.qty, amount: a ? a.value : it.amount };
+      var r = document.querySelector('.bi-rate[data-i="' + i + '"]');
+      var next = {
+        name: n ? n.value : it.name,
+        qty: q ? q.value : it.qty,
+        rate: r ? r.value : it.rate,
+        amount: it.amount
+      };
+      next.amount = billLineAmount(next);
+      return next;
     });
     if (document.getElementById("pk-pfStore")) state.pfStore = pickerVals.pfStore;
     if (document.getElementById("pk-pfFor")) state.pfFor = pickerVals.pfFor;
@@ -533,30 +673,49 @@
       state.storeId = isOwner() ? (state.pfStore || db().stores[0].id) : myStoreId();
       state.view = "store"; render(); window.scrollTo(0, 0);
     });
-    document.querySelectorAll(".bi-name,.bi-qty,.bi-amt").forEach(function (inp) {
+    function refreshBillTotals(changedIndex) {
+      var total = state.billItems.reduce(function (a, i) { return a + billLineAmount(i); }, 0);
+      if (changedIndex != null) {
+        var rowTotal = document.querySelector('.bi-total[data-i="' + changedIndex + '"]');
+        if (rowTotal) rowTotal.textContent = fmtR(billLineAmount(state.billItems[changedIndex]));
+      }
+      var el = document.querySelector(".bill-total span:last-child");
+      if (el) el.textContent = fmtR(total);
+    }
+    document.querySelectorAll(".bi-name,.bi-qty,.bi-rate").forEach(function (inp) {
       inp.addEventListener("input", function () {
         readBillForm();
-        var total = state.billItems.reduce(function (a, i) { return a + (parseFloat(i.amount) || 0); }, 0);
-        var el = document.querySelector(".bill-total span:last-child");
-        if (el) el.textContent = fmtR(total);
+        refreshBillTotals(+inp.getAttribute("data-i"));
+      });
+    });
+    document.querySelectorAll(".bi-name").forEach(function (inp) {
+      bindAutocomplete(inp, document.getElementById("biList" + inp.getAttribute("data-i")), itemNames, function () {
+        readBillForm();
+        refreshBillTotals(+inp.getAttribute("data-i"));
       });
     });
     document.querySelectorAll(".bi-del").forEach(function (b) {
       b.addEventListener("click", function () {
         readBillForm();
         state.billItems.splice(+b.getAttribute("data-i"), 1);
-        if (!state.billItems.length) state.billItems = [{ name: "", qty: "", amount: "" }];
+        if (!state.billItems.length) state.billItems = [{ name: "", qty: "", rate: "", amount: "" }];
         render();
       });
     });
     var add = $("#pfAddItem");
     if (add) add.addEventListener("click", function () {
-      readBillForm(); state.billItems.push({ name: "", qty: "", amount: "" }); render();
+      readBillForm(); state.billItems.push({ name: "", qty: "", rate: "", amount: "" }); render();
     });
     bindStorePicker("pfStore", function () { readBillForm(); render(); });
     bindStorePicker("pfFor", function () { readBillForm(); });
     var sup = $("#pfSupplier");
-    if (sup) sup.addEventListener("change", function () { readBillForm(); });
+    if (sup) {
+      sup.addEventListener("input", function () { state.pfSupplier = sup.value; });
+      sup.addEventListener("change", function () { readBillForm(); });
+      bindAutocomplete(sup, $("#pfSupplierList"), supplierNames, function (value) {
+        state.pfSupplier = value;
+      });
+    }
     document.querySelectorAll("#pfPayToggle button").forEach(function (b) {
       b.addEventListener("click", function () { readBillForm(); state.payMode = b.getAttribute("data-pay"); render(); });
     });
@@ -589,24 +748,16 @@
     });
     var prev = $("#pfPreview");
     if (prev) prev.addEventListener("click", function () { openLightbox(state.pfReceipt); });
-    var ns = $("#pfNewSup");
-    if (ns) ns.addEventListener("click", function () {
-      $("#pfSupNew").innerHTML = '<div style="display:flex;gap:8px;margin-top:8px">' +
-        '<input class="finput" id="pfSupName" placeholder="New supplier name" style="flex:1">' +
-        '<button class="btn green small" id="pfSupSave" type="button">Save</button></div>';
-      $("#pfSupSave").addEventListener("click", function () {
-        var name = $("#pfSupName").value.trim();
-        if (!name) { toast("Type the supplier name first"); return; }
-        D.add("suppliers", { name: name, addedBy: state.user.email }).then(function () {
-          state.pfSupplier = name; toast("Supplier added ✔"); render();
-        });
-      });
-    });
     $("#pfSave").addEventListener("click", function () {
       readBillForm();
       var items = state.billItems
-        .filter(function (i) { return i.name.trim() && (parseFloat(i.qty) > 0 || parseFloat(i.amount) > 0); })
-        .map(function (i) { return { name: i.name.trim(), qty: parseFloat(i.qty) || 0, amount: parseFloat(i.amount) || 0 }; });
+        .filter(function (i) { return cleanName(i.name) && (parseFloat(i.qty) > 0 || billLineAmount(i) > 0); })
+        .map(function (i) {
+          var qty = parseFloat(i.qty) || 0;
+          var rate = parseFloat(i.rate);
+          if (!isFinite(rate)) rate = purchaseItemRate(i);
+          return { name: cleanName(i.name), qty: qty, rate: rate, amount: Math.round(qty * rate * 100) / 100 };
+        });
       var err = $("#pfErr");
       if (!items.length) { err.innerHTML = '<div class="err">Add at least one item with a name.</div>'; return; }
       var total = items.reduce(function (a, i) { return a + i.amount; }, 0);
@@ -616,7 +767,7 @@
       var billNo = D.makeBillNo(new Date());
       var rec = {
         date: state.pfDate || todayStr(), storeId: payingId, forStoreId: forId,
-        buyerEmail: state.user.email, supplier: state.pfSupplier || "",
+        buyerEmail: state.user.email, supplier: cleanName(state.pfSupplier || ""),
         items: items, total: total, paymentMode: state.payMode,
         receiptPhoto: state.pfReceipt || "", notes: state.pfNotes || "",
         status: "In Stock", billNo: billNo, clientId: D.uid("c")
@@ -636,7 +787,12 @@
         }
         return Promise.all(jobs);
       }).then(function () {
-        state.billItems = [{ name: "", qty: "", amount: "" }];
+        // New typed names join their master catalogues on save.
+        return ensureSupplierCatalogue(rec.supplier);
+      }).then(function () {
+        return ensureItemCatalogue(items.map(function (it) { return it.name; }));
+      }).then(function () {
+        state.billItems = [{ name: "", qty: "", rate: "", amount: "" }];
         state.pfReceipt = ""; state.pfNotes = ""; state.pfDate = null; state.pfDateDay = null;
         toast("Bill saved ✔ " + billNo);
         state.view = "purchases"; render();
@@ -678,7 +834,7 @@
     var items = p.items || [];
     if (items.length <= 1) return "";
     return '<div class="pcard-items">' + items.map(function (i) {
-      return '<div class="pitem"><span>' + esc(i.name) + " × " + esc(i.qty) + '</span><span>' + fmtR(i.amount) + "</span></div>";
+      return '<div class="pitem"><span>' + esc(i.name) + " × " + esc(i.qty) + " @ " + fmtR(purchaseItemRate(i)) + '</span><span>' + fmtR(i.amount) + "</span></div>";
     }).join("") + "</div>";
   }
   function purchaseGridHtml(p) {
@@ -1309,20 +1465,32 @@
     }).join("");
     var list = d.boxes.filter(function (b) { return filter === "ALL" || b.storeId === filter; })
       .sort(function (a, b) { return String(b.createdAt).localeCompare(String(a.createdAt)); });
+    if (!state.boxItems.length) state.boxItems = [{ name: "", qty: "" }];
+    var bf = state.boxForm || {};
+    var bfDate = state.boxFormDay === todayStr() && bf.date ? bf.date : todayStr();
+    var boxItemsHtml = state.boxItems.map(function (it, i) {
+      return '<div class="item-line box-line">' +
+        '<div class="combo"><input class="finput bx-name combo-input" data-i="' + i + '" placeholder="Item name" autocomplete="off" value="' + esc(it.name) + '">' +
+        suggestListHtml("bxList" + i) + "</div>" +
+        '<input class="finput bx-qty" data-i="' + i + '" type="number" min="0" step="any" placeholder="Qty" value="' + esc(it.qty) + '">' +
+        '<button class="icon-btn bx-del" data-i="' + i + '" type="button" title="Remove item">×</button></div>';
+    }).join("");
 
     var html = '<div class="view"><div class="card" id="bxFormCard"><h3>🧰 Pack a Box' + (building ? " — Draft Flow" : "") + "</h3>" +
       (building ? draftPanelHtml(dr) : "") +
       '<label class="flabel">Store</label>' + storePickHtml("bxStore", d.stores, state.bxStore || d.stores[0].id) +
-      '<label class="flabel">Box No</label><input class="finput" id="bxNo" placeholder="e.g. B14">' +
-      '<label class="flabel">Weight (KG)</label><input class="finput" id="bxWeight" type="number" min="0" step="0.1" placeholder="e.g. 12.5">' +
+      '<label class="flabel">Box No</label><input class="finput" id="bxNo" placeholder="e.g. B14" value="' + esc(bf.boxNo || "") + '">' +
+      '<label class="flabel">Weight (KG)</label><input class="finput" id="bxWeight" type="number" min="0" step="0.1" placeholder="e.g. 12.5" value="' + esc(bf.weight || "") + '">' +
       '<label class="flabel">Dimensions (cm) — L × W × H</label>' +
       '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px">' +
-      '<input class="finput" id="bxL" type="number" min="0" placeholder="Length">' +
-      '<input class="finput" id="bxW" type="number" min="0" placeholder="Width">' +
-      '<input class="finput" id="bxH" type="number" min="0" placeholder="Height"></div>' +
-      '<label class="flabel">Items Inside (one per line: ITEM NAME X 5)</label>' +
-      '<textarea class="finput" id="bxItems" placeholder="Toy car x 5&#10;Hairdryer Brush x 10"></textarea>' +
-      '<label class="flabel">Date</label><input class="finput" id="bxDate" type="date" value="' + todayStr() + '">' +
+      '<input class="finput" id="bxL" type="number" min="0" placeholder="Length" value="' + esc(bf.length || "") + '">' +
+      '<input class="finput" id="bxW" type="number" min="0" placeholder="Width" value="' + esc(bf.width || "") + '">' +
+      '<input class="finput" id="bxH" type="number" min="0" placeholder="Height" value="' + esc(bf.height || "") + '"></div>' +
+      '<label class="flabel">Items Inside</label>' +
+      '<div class="line-head box-head" aria-hidden="true"><span>Item</span><span>Qty</span><span></span></div>' + boxItemsHtml +
+      '<button class="btn secondary small" id="bxAddItem" type="button">+ Add Item</button>' +
+      '<p class="small mut" style="margin:6px 2px 0">Choose a saved item or type a new name — new names are saved with the box.</p>' +
+      '<label class="flabel">Date</label><input class="finput" id="bxDate" type="date" value="' + bfDate + '">' +
       '<div id="bxWarn"></div>';
     if (building) {
       var dst = flowStats(flowBoxes(dr.id));
@@ -1351,21 +1519,42 @@
     html += list.map(function (b) {
       var label = b.boxNo ? "Box " + b.boxNo : "Box · " + fmtDate(b.date);
       var fno = flowLabelOf(b);
+      var itemsText = boxItemsText(b);
       var msg = "📦 " + label + (fno ? "\nWaybill: " + fno : "") + "\nStore: " + storeName(b.storeId) +
         "\nWeight: " + b.weightKg + " kg\nSize: " + b.length + "×" + b.width + "×" + b.height + " cm" +
-        "\nItems:\n" + b.items + "\nPacked by: " + b.packedBy + " · " + fmtDate(b.date);
+        "\nItems:\n" + itemsText + "\nPacked by: " + b.packedBy + " · " + fmtDate(b.date);
       var st = storeById(b.storeId);
       var wa = "https://wa.me/" + (st && st.whatsapp ? st.whatsapp : "") + "?text=" + encodeURIComponent(msg);
       return '<div class="list-row"><div class="lr-top"><span class="lr-title">' + esc(label) +
         (fno ? ' <span class="badge purple">🚚 ' + esc(fno) + "</span>" : "") + '</span>' +
         '<span class="lr-amt">' + esc(b.weightKg) + " kg</span></div>" +
         '<div class="lr-sub">' + esc(storeName(b.storeId)) + " · " + esc(b.length) + "×" + esc(b.width) + "×" + esc(b.height) + " cm · " + fmtDate(b.date) +
-        "\n" + esc(b.items) + "\nPacked by " + esc(b.packedBy) + "</div>" +
+        "\n" + esc(itemsText) + "\nPacked by " + esc(b.packedBy) + "</div>" +
         '<div class="btn-row"><a class="btn wa small" style="text-decoration:none" target="_blank" rel="noopener" href="' + wa + '">WhatsApp Share</a>' +
         (isOwner() ? '<button class="btn red small" data-boxdel="' + b.id + '">Delete</button>' : "") +
         "</div></div>";
     }).join("");
     return html + "</div>";
+  }
+  function readBoxItems() {
+    state.boxItems = state.boxItems.map(function (it, i) {
+      var n = document.querySelector('.bx-name[data-i="' + i + '"]');
+      var q = document.querySelector('.bx-qty[data-i="' + i + '"]');
+      return { name: n ? n.value : it.name, qty: q ? q.value : it.qty };
+    });
+    if (!state.boxItems.length) state.boxItems = [{ name: "", qty: "" }];
+    return state.boxItems;
+  }
+  function readBoxForm() {
+    if (!$("#bxNo")) return state.boxForm;
+    state.boxForm = {
+      boxNo: $("#bxNo").value, weight: $("#bxWeight").value,
+      length: $("#bxL").value, width: $("#bxW").value, height: $("#bxH").value,
+      date: $("#bxDate").value
+    };
+    state.boxFormDay = todayStr();
+    readBoxItems();
+    return state.boxForm;
   }
   function doAddBox(rec) {
     return D.add("boxes", rec).then(function () {
@@ -1378,7 +1567,11 @@
         }
       }
     }).then(function () {
+      return ensureItemCatalogue(D.parseBoxItems(rec.items).map(function (it) { return it.name; }));
+    }).then(function () {
       state.boxWarn = null; state.bxDraft = null;
+      state.boxItems = [{ name: "", qty: "" }];
+      state.boxForm = null; state.boxFormDay = null;
       if (rec.flowId) {
         state.bxStore = rec.storeId; // next box starts on the store just used
         toast("Box added to flow ✔ (" + flowBoxes(rec.flowId).length + " in draft)");
@@ -1392,6 +1585,13 @@
   // box joins the current flow, null for a loose box. Keeps the
   // existing negative-stock warning (Pack Anyway / Go Back).
   function saveBoxFromForm(flowId) {
+    readBoxForm();
+    var itemLines = state.boxItems.map(function (it) {
+      var name = cleanName(it.name);
+      var qty = parseFloat(it.qty);
+      if (!isFinite(qty) || qty <= 0) qty = name ? 1 : 0;
+      return { name: name, qty: qty };
+    }).filter(function (it) { return it.name && it.qty > 0; });
     var rec = {
       date: $("#bxDate").value || todayStr(),
       boxNo: $("#bxNo").value.trim(),
@@ -1400,11 +1600,12 @@
       length: parseFloat($("#bxL").value) || 0,
       width: parseFloat($("#bxW").value) || 0,
       height: parseFloat($("#bxH").value) || 0,
-      items: $("#bxItems").value.trim(),
+      items: itemLines,
+      itemsText: itemLines.map(function (it) { return it.name + " x " + formatQty(it.qty); }).join("\n"),
       packedBy: state.user.email,
       flowId: flowId || null
     };
-    if (!rec.items) { $("#bxWarn").innerHTML = '<div class="err">Please list the items inside the box.</div>'; return; }
+    if (!rec.items.length) { $("#bxWarn").innerHTML = '<div class="err">Add at least one item inside the box.</div>'; return; }
     // Negative-stock guard: check what this box does to stock levels.
     var stock = D.computeStock(db(), rec.storeId);
     var leftMap = {};
@@ -1450,12 +1651,32 @@
     });
     document.querySelectorAll("[data-draftdel]").forEach(function (b) {
       b.addEventListener("click", function () {
+        readBoxForm();
         D.update("boxes", b.getAttribute("data-draftdel"), { flowId: null }).then(function () {
           toast("Box removed from draft"); render();
         });
       });
     });
-    bindStorePicker("bxStore", function (v) { state.bxStore = v; state.boxWarn = null; });
+    document.querySelectorAll(".bx-name").forEach(function (inp) {
+      bindAutocomplete(inp, document.getElementById("bxList" + inp.getAttribute("data-i")), itemNames, function () {
+        readBoxItems();
+      });
+    });
+    document.querySelectorAll(".bx-del").forEach(function (b) {
+      b.addEventListener("click", function () {
+        readBoxForm();
+        state.boxItems.splice(+b.getAttribute("data-i"), 1);
+        if (!state.boxItems.length) state.boxItems = [{ name: "", qty: "" }];
+        render();
+      });
+    });
+    var bxAdd = $("#bxAddItem");
+    if (bxAdd) bxAdd.addEventListener("click", function () {
+      readBoxForm(); state.boxItems.push({ name: "", qty: "" }); render();
+    });
+    bindStorePicker("bxStore", function (v) {
+      readBoxForm(); state.bxStore = v; state.boxWarn = null;
+    });
     var dr = draftFlow();
     $("#bxSave").addEventListener("click", function () { saveBoxFromForm(null); });
     var addAnother = $("#bxAddAnother");
@@ -1707,7 +1928,7 @@
         var flowMap = {};
         (d.flows || []).forEach(function (f) { flowMap[f.id] = flowLabel(f); });
         aoa = [["Date", "Box No", "Store", "Weight KG", "Length", "Width", "Height", "Items", "Packed By", "Flow"]].concat(brows.map(function (b) {
-          return [fmtDate(b.date), b.boxNo, storeName(b.storeId), b.weightKg, b.length, b.width, b.height, b.items, b.packedBy,
+          return [fmtDate(b.date), b.boxNo, storeName(b.storeId), b.weightKg, b.length, b.width, b.height, boxItemsText(b), b.packedBy,
             b.flowId ? (flowMap[b.flowId] || "") : ""];
         }));
         money = [];
