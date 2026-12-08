@@ -33,6 +33,8 @@
     ordDate: null,        // date on the New Order form (defaults to today)
     ordStore: null,       // store picked on the New Order form (owner/stock)
     ordDelConfirm: null,  // order id awaiting a second tap to delete
+    fundDelConfirm: null, // funds id awaiting a second tap to delete (owner only)
+    esStore: null,        // store selected in the Settings Edit Store card
     stockFrom: "",        // stock date filter: from ("" = all time)
     stockTo: null,        // stock date filter: to (null = today)
     stockOpen: null,      // stock item name whose date-wise detail is open
@@ -793,7 +795,7 @@
     if (!st || !canSeeStore(sid)) return '<div class="view"><div class="empty">Store not available.</div></div>';
     var rows = [];
     d.funds.forEach(function (f) {
-      if (f.storeId === sid) rows.push({ date: f.date, ts: f.createdAt, kind: "Funds Added", amt: +f.amount, sub: "By " + f.byEmail });
+      if (f.storeId === sid) rows.push({ date: f.date, ts: f.createdAt, kind: "Funds Added", amt: +f.amount, sub: "By " + f.byEmail, fid: f.id });
     });
     d.purchases.forEach(function (p) {
       if (p.storeId === sid) rows.push({ date: p.date, ts: p.createdAt, kind: "Purchase · " + p.billNo, amt: -(+p.total), sub: itemsSummary(p) + " · Supplier " + p.supplier + " · by " + p.buyerEmail, pid: p.id, photo: p.receiptPhoto, purchase: p });
@@ -831,6 +833,7 @@
         (r.amt ? '<span class="lr-amt ' + (r.amt > 0 ? "pos" : "neg") + '">' + (r.amt > 0 ? "+" : "−") + " " + fmtR(Math.abs(r.amt)) + "</span>" : "") +
         '</div><div class="lr-sub">' + esc(r.sub) + " · " + fmtDate(r.date) + "</div>" +
         (r.photo ? '<img class="receipt-thumb" data-photo-pid="' + r.pid + '" src="' + r.photo + '" alt="Receipt photo — tap to view">' : "") +
+        (r.fid ? fundDelBtnHtml(r.fid) : "") +
         "</div>";
     }).join("");
     return html + "</div>";
@@ -840,11 +843,35 @@
   }
   function bindStoreDetail() {
     bindPhotoThumbs();
+    bindFundDelete();
     var b = $("#btnBack");
     if (b) b.addEventListener("click", function () { state.view = "home"; render(); });
   }
 
   /* ---------------- funds ---------------- */
+  /* Owner-only two-tap delete for a funds record (same pattern
+     as orders/sales): first tap arms the button, second tap
+     removes the record and balances recompute. Non-owners never
+     see the control — their delete route for other records is
+     the Delete Record request, unchanged. */
+  function fundDelBtnHtml(fid) {
+    if (!isOwner()) return "";
+    return state.fundDelConfirm === fid
+      ? '<div class="btn-row"><button class="btn red small" data-funddel2="' + fid + '" type="button">⚠ Tap again to delete</button></div>'
+      : '<div class="btn-row"><button class="btn secondary small" data-funddel="' + fid + '" type="button">Delete</button></div>';
+  }
+  function bindFundDelete() {
+    document.querySelectorAll("[data-funddel]").forEach(function (b) {
+      b.addEventListener("click", function () { state.fundDelConfirm = b.getAttribute("data-funddel"); render(); });
+    });
+    document.querySelectorAll("[data-funddel2]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var id = b.getAttribute("data-funddel2");
+        state.fundDelConfirm = null;
+        D.remove("funds", id).then(function () { toast("Funds entry deleted"); render(); });
+      });
+    });
+  }
   function fundsView() {
     var d = db();
     var funds = d.funds.slice().sort(function (a, b) { return String(b.createdAt).localeCompare(String(a.createdAt)); });
@@ -866,11 +893,14 @@
     html += funds.map(function (f) {
       return '<div class="list-row"><div class="lr-top"><span class="lr-title">' + esc(storeName(f.storeId)) + '</span>' +
         '<span class="lr-amt pos">+ ' + fmtR(f.amount) + '</span></div>' +
-        '<div class="lr-sub">By ' + esc(f.byEmail) + " · " + fmtDate(f.date) + "</div></div>";
+        '<div class="lr-sub">By ' + esc(f.byEmail) + " · " + fmtDate(f.date) + "</div>" +
+        fundDelBtnHtml(f.id) +
+        "</div>";
     }).join("");
     return html + "</div>";
   }
   function bindFunds() {
+    bindFundDelete();
     var bal = $("#fdBal");
     function showBal() {
       var st = D.computeStoreStats(db(), pickVal("fdStore"));
@@ -3588,6 +3618,9 @@
     var userOpts = d.users.map(function (u) {
       return '<option value="' + esc(u.email) + '">' + esc(u.email) + " (" + esc(roleLabel(u.role)) + ")</option>";
     }).join("");
+    var esSel = (state.esStore && d.stores.some(function (s) { return s.id === state.esStore; }))
+      ? state.esStore : (d.stores.length ? d.stores[0].id : null);
+    var esStoreRec = d.stores.filter(function (s) { return s.id === esSel; })[0] || {};
     var html = '<div class="view">' +
       '<div class="card"><h3>🏪 Add New Store</h3>' +
       '<label class="flabel">Store Name</label><input class="finput" id="nsName" placeholder="e.g. Ship To Grow">' +
@@ -3596,6 +3629,14 @@
       '<label class="flabel">Manager PIN (4–6 digits)</label><input class="finput" id="nsPin" inputmode="numeric" maxlength="6" placeholder="e.g. 5023">' +
       '<label class="flabel">Opening Balance (R)</label><input class="finput" id="nsOpening" type="number" placeholder="Opening balance">' +
       '<div id="nsErr"></div><div class="btn-row"><button class="btn" id="nsCreate">Create Store</button></div></div>' +
+
+      (isOwner() ? '<div class="card"><h3>✏️ Edit Store</h3>' +
+      '<label class="flabel">Store</label>' + storePickHtml("esStore", d.stores, esSel) +
+      '<label class="flabel">Store Name</label><input class="finput" id="esName" value="' + esc(esStoreRec.name || "") + '">' +
+      '<label class="flabel">Manager Gmail</label><input class="finput" id="esEmail" type="email" value="' + esc(esStoreRec.managerEmail || "") + '">' +
+      '<label class="flabel">Manager WhatsApp (with country code)</label><input class="finput" id="esWa" value="' + esc(esStoreRec.whatsapp || "") + '">' +
+      '<label class="flabel">Opening Balance (R)</label><input class="finput" id="esOpening" type="number" value="' + esc(esStoreRec.opening != null ? esStoreRec.opening : "") + '">' +
+      '<div id="esErr"></div><div class="btn-row"><button class="btn" id="esSave">Save Changes</button></div></div>' : "") +
 
       '<div class="card"><h3>🔑 Set / Reset Login PIN</h3>' +
       '<label class="flabel">Gmail of Manager or Stock Person</label><select class="finput" id="pinUser">' + userOpts + "</select>" +
@@ -3671,6 +3712,18 @@
           return D.add("users", { email: email, pin: pin, role: "manager", storeId: s.id });
         })
         .then(function () { toast("Store created ✔"); state.view = "home"; render(); });
+    });
+    bindStorePicker("esStore", function (v) { state.esStore = v; render(); });
+    var esSave = $("#esSave");
+    if (esSave) esSave.addEventListener("click", function () {
+      var sid = pickVal("esStore");
+      var name = $("#esName").value.trim(), email = $("#esEmail").value.trim().toLowerCase(),
+          wa = $("#esWa").value.trim(), opening = parseFloat($("#esOpening").value);
+      if (!sid || !name || !email || isNaN(opening)) {
+        $("#esErr").innerHTML = '<div class="err">Fill store name, manager Gmail and a valid opening balance.</div>'; return;
+      }
+      D.update("stores", sid, { name: name, managerEmail: email, whatsapp: wa, opening: opening })
+        .then(function () { toast("Store updated ✔"); render(); });
     });
     $("#pinSave").addEventListener("click", function () {
       var email = $("#pinUser").value, pin = $("#pinNew").value.trim();
