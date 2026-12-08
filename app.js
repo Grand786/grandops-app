@@ -50,6 +50,7 @@
     amzOpen: null,        // amazon item name whose detail row is open
     amzSalePanel: null,   // amazon item name whose Amazon Sale panel is open
     amzSaleDelConfirm: null, // amzSales id awaiting a second tap to delete
+    amzResetConfirm: null, // store id awaiting a second tap on Opening Stock Reset (owner)
     amzDispatch: null,    // flow id whose "Sent to Amazon" panel is open
     flowDelConfirm: null, // flow id awaiting a second tap on Delete Waybill (owner)
     amzImport: null,      // {fileName, rows} parsed report awaiting preview/apply
@@ -647,9 +648,12 @@
   }
 
   /* ---------------- home reminders ----------------
-     One "needs attention" card for every role, showing only
-     what that role can see, and only rows that are non-zero.
-     Each row taps through to the tab that deals with it. */
+     Owner's rule (2026-12-08): reminders go to the OWNER and the
+     MANAGERS (each manager only his own store) — NEVER to the
+     stock role. Bula's Home is the simple summary in
+     stockHomeHtml() and never calls this; no reminder content is
+     rendered for him anywhere (the Pack a Box low-stock guard
+     also skips the stock role — see saveBoxFromForm). */
   function daysOld(dateStr) {
     if (!dateStr) return 0;
     var then = new Date(String(dateStr).slice(0, 10) + "T00:00:00");
@@ -2273,7 +2277,12 @@
       var after = (leftMap[it.name] || 0) - it.qty;
       if (after < 0) warnings.push(it.name + " will go to " + after + " (only " + (leftMap[it.name] || 0) + " in stock)");
     });
-    if (warnings.length && !state.boxWarn) {
+    // Owner's rule (2026-12-08): reminders and stock warnings go
+    // to the owner and the managers — NEVER to the stock role.
+    // So for Bula the guard never interrupts: his box just packs,
+    // and any negative stock surfaces in the owner's and that
+    // store manager's Home Reminders instead.
+    if (warnings.length && !state.boxWarn && !isStock()) {
       state.boxWarn = warnings;
       state.bxDraft = rec;
       $("#bxWarn").innerHTML = '<div class="warn">⚠️ <b>Low stock warning:</b><br>' +
@@ -2598,6 +2607,24 @@
         low.map(function (r) { return esc(r.name) + " (" + formatQty(r.left) + " bacha)"; }).join(", ") +
         " — new order karein.</div>";
     }
+    // Opening Stock Reset (v22, owner only): shown only while the
+    // store still has an Items-File opening baseline. Removing it
+    // returns the store to "No stock at Amazon yet." — the
+    // catalogue, waybills and sales records are NOT touched.
+    if (isOwner() && rows.some(function (r) { return r.openingReceived > 0; })) {
+      html += '<div class="sk-sub" style="margin-top:14px">↺ Opening Stock Reset</div>';
+      if (state.amzResetConfirm === sid) {
+        html += '<div class="warn">⚠️ <b>Pakka?</b> Is store ka Items File wala opening stock ' +
+          '(jo abhi Amazon Received me gin raha hai) khatam ho jayega. Catalogue items, waybills ' +
+          'aur sales ko kuch nahi hoga.' +
+          '<div class="btn-row"><button class="btn red small" data-amzreset2="' + sid + '" type="button">⚠ Tap again — 0 kar do</button>' +
+          '<button class="btn secondary small" data-amzresetcancel="1" type="button">Cancel</button></div></div>';
+      } else {
+        html += '<p class="small mut" style="margin:4px 0 0">Galti se load ho gaya tha, ya hisaab dobara ' +
+          'shuru karna hai? Opening baseline khatam kar dein — store waisa ho jayega jaisa baqi stores hain.</p>' +
+          '<div class="btn-row"><button class="btn secondary small" data-amzreset="' + sid + '" type="button">↺ Opening Stock Reset — 0 kar do</button></div>';
+      }
+    }
     return html + "</div>";
   }
   function amzDetailRowHtml(r, sid) {
@@ -2768,16 +2795,45 @@
       });
     });
   }
+  /* Opening Stock Reset (v22, owner only): remove a store's
+     Items-File opening baseline so the store returns to the
+     pristine "No stock at Amazon yet." state, like the other
+     stores. A baseline-only amzStock record (no report activity:
+     soldReport 0, no soldDeltas, reserved/inbound 0) is deleted
+     outright — including qty-0 baselines. A record that carries
+     real report activity is NOT deleted — only its
+     openingReceived contribution is zeroed. Catalogue items,
+     flows, amzSales and other stores are untouched. With no
+     Amazon rows left, no low-stock reminders fire for the store. */
+  function resetAmzOpening(sid) {
+    var d = db();
+    var jobs = [];
+    (d.amzStock || []).filter(function (r) { return r.storeId === sid; })
+      .forEach(function (r) {
+        var baselineOnly = (+r.soldReport || 0) === 0 &&
+          !(r.soldDeltas && r.soldDeltas.length) &&
+          (+r.reserved || 0) === 0 && (+r.inbound || 0) === 0;
+        if (baselineOnly) jobs.push(D.remove("amzStock", r.id));
+        else if ((+r.openingReceived || 0) > 0) jobs.push(D.update("amzStock", r.id, { openingReceived: 0 }));
+      });
+    (d.amzSnapshots || []).filter(function (s) { return s.storeId === sid && s.type === "opening"; })
+      .forEach(function (s) { jobs.push(D.remove("amzSnapshots", s.id)); });
+    return Promise.all(jobs).then(function () {
+      state.amzResetConfirm = null;
+      toast("Opening stock reset ✔ — " + storeName(sid) + " Amazon stock 0");
+      render();
+    });
+  }
   function bindStock() {
     bindStorePicker("skStore", function (v) {
       state.stockStoreId = v; state.stockOpen = null; state.salePanel = null; state.saleWarn = null;
-      state.amzOpen = null; state.amzSalePanel = null; render();
+      state.amzOpen = null; state.amzSalePanel = null; state.amzResetConfirm = null; render();
     });
     document.querySelectorAll("#skLoc [data-loc]").forEach(function (b) {
       b.addEventListener("click", function () {
         state.stockLoc = b.getAttribute("data-loc");
         state.stockOpen = null; state.salePanel = null; state.saleWarn = null;
-        state.amzOpen = null; state.amzSalePanel = null;
+        state.amzOpen = null; state.amzSalePanel = null; state.amzResetConfirm = null;
         render();
       });
     });
@@ -2804,6 +2860,15 @@
       });
     }
     bindAmzStock();
+    document.querySelectorAll("[data-amzreset]").forEach(function (b) {
+      b.addEventListener("click", function () { state.amzResetConfirm = b.getAttribute("data-amzreset"); render(); });
+    });
+    document.querySelectorAll("[data-amzreset2]").forEach(function (b) {
+      b.addEventListener("click", function () { resetAmzOpening(b.getAttribute("data-amzreset2")); });
+    });
+    document.querySelectorAll("[data-amzresetcancel]").forEach(function (b) {
+      b.addEventListener("click", function () { state.amzResetConfirm = null; render(); });
+    });
     var from = $("#skFrom"), to = $("#skTo");
     if (from) from.addEventListener("change", function () { state.stockFrom = from.value; render(); });
     if (to) to.addEventListener("change", function () { state.stockTo = to.value; render(); });
