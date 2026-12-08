@@ -285,6 +285,11 @@ tr.sk-detail-row td{text-align:left; background:#fafaff; font-weight:500}
 .pitem{display:flex; justify-content:space-between; gap:12px; font-size:13.5px; padding:2.5px 0}
 .pitem span:first-child{min-width:0}
 .pitem span:last-child{font-weight:700; white-space:nowrap}
+/* Box cards (v24): the items are the most important content of
+   the card — noticeably bigger and bolder than purchase items. */
+.pcard-items.items-lg .pitem{font-size:16.5px; padding:4px 0}
+.pcard-items.items-lg .pitem span:first-child{font-weight:700}
+.pcard-items.items-lg .pitem span:last-child{font-weight:800}
 .pgrid{display:grid; grid-template-columns:1fr; gap:10px 16px; margin-top:12px;
   background:#fafaff; border:1px solid #eef0fa; border-radius:12px; padding:12px 13px}
 @media(min-width:520px){

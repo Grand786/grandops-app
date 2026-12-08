@@ -24,6 +24,9 @@
     boxFormDay: null,
     boxWarn: null,        // {items:[...]} pending box confirmation
     flowOpenId: null,     // flow (waybill) whose detail is open in the Boxes tab
+    looseOpen: false,     // loose-boxes detail open in the Boxes tab (v24)
+    editBoxId: null,      // box being edited in place via the Pack a Box form (v24)
+    addToFlowId: null,    // completed flow the Pack a Box form is adding a box to (v24)
     flowJustMade: null,   // id of the most recently completed flow (highlighted in the list)
     courierPanel: null,   // flow id whose courier add/edit panel is open in the flow detail
     reqPanel: null,       // {type, coll, recordId, label}
@@ -580,7 +583,7 @@
   function bindShell() {
     document.querySelectorAll("[data-nav]").forEach(function (b) {
       b.addEventListener("click", function () {
-        state.view = b.getAttribute("data-nav"); state.reqPanel = null; state.duePanel = null; state.flowOpenId = null; state.courierPanel = null; state.amzDispatch = null; state.flowDelConfirm = null; render();
+        state.view = b.getAttribute("data-nav"); state.reqPanel = null; state.duePanel = null; state.flowOpenId = null; state.looseOpen = false; state.editBoxId = null; state.addToFlowId = null; state.courierPanel = null; state.amzDispatch = null; state.flowDelConfirm = null; render();
         window.scrollTo(0, 0);
       });
     });
@@ -823,7 +826,7 @@
     document.querySelectorAll("[data-goto]").forEach(function (b) {
       b.addEventListener("click", function () {
         state.view = b.getAttribute("data-goto"); state.reqPanel = null; state.duePanel = null;
-        state.flowOpenId = null; state.courierPanel = null;
+        state.flowOpenId = null; state.looseOpen = false; state.editBoxId = null; state.addToFlowId = null; state.courierPanel = null;
         var amzStore = b.getAttribute("data-amzstore");
         if (amzStore) { state.stockStoreId = amzStore; state.stockLoc = "amazon"; }
         else if (state.view === "stock") state.stockLoc = "godown";
@@ -1739,6 +1742,12 @@
      exactly as before. */
   function flowsArr() { return db().flows || []; }
   function flowById(id) { return flowsArr().filter(function (f) { return f.id === id; })[0] || null; }
+  function boxById(id) { return db().boxes.filter(function (b) { return b.id === id; })[0] || null; }
+  // Direct box/flow editing (v24, owner's order): the owner and
+  // the stock role (Bula) edit boxes in place — no approval
+  // request. Managers stay view-only. (Delete stays owner-only,
+  // courier and Sent to Amazon keep their own rules.)
+  function canEditBox() { return isOwner() || isStock(); }
   function draftFlow() { return flowsArr().filter(function (f) { return f.status === "draft"; })[0] || null; }
   function flowBoxes(flowId) {
     return db().boxes.filter(function (b) { return b.flowId === flowId; })
@@ -1848,28 +1857,85 @@
     });
     return { count: boxes.length, weight: weight, items: items, storeIds: storeIds };
   }
-  // Labelled-grid card for one box (flow detail) — same visual
-  // language as the purchase card (.pcard / .pgrid).
-  function boxCardHtml(b) {
+  // Display numbering (v24, owner's rule): box numbers RESTART
+  // at 1 in every flow — a box's number is its 1-based place in
+  // its flow's creation order, never a global sequence (Flow
+  // 1002's first box is "Box 1", not "Box 3"). Loose boxes
+  // number within the loose group the same way. This is purely
+  // display-level, computed from the boxes' order — stored
+  // records (including the typed boxNo) are never rewritten.
+  function boxDisplayNo(b) {
+    if (!b) return 1;
+    var group = b.flowId
+      ? flowBoxes(b.flowId)
+      : looseBoxes();
+    for (var i = 0; i < group.length; i++) if (group[i].id === b.id) return i + 1;
+    return group.length + 1;
+  }
+  // All loose boxes (no flowId), in creation order.
+  function looseBoxes() {
+    return db().boxes.filter(function (x) { return !x.flowId; })
+      .sort(function (a, c) { return String(a.createdAt || "").localeCompare(String(c.createdAt || "")); });
+  }
+  // Per-box WhatsApp share link — the same message the old
+  // Packed Boxes list sent, with the per-flow display number.
+  function boxWaUrl(b) {
+    var fno = flowLabelOf(b);
+    var msg = "📦 Box " + boxDisplayNo(b) + (fno ? "\nWaybill: " + fno : "") + "\nStore: " + storeName(b.storeId) +
+      "\nWeight: " + b.weightKg + " kg\nSize: " + b.length + "×" + b.width + "×" + b.height + " cm" +
+      "\nItems:\n" + boxItemsText(b) + "\nDate: " + fmtDate(b.date);
+    var st = storeById(b.storeId);
+    return "https://wa.me/" + (st && st.whatsapp ? st.whatsapp : "") + "?text=" + encodeURIComponent(msg);
+  }
+  // Whole-waybill WhatsApp share (v24): one message with the
+  // waybill label, date and totals, then EVERY box in order
+  // with its per-flow number, size, weight and items. Sent to
+  // the flow store's WhatsApp number, same as the per-box share.
+  function flowWaUrl(f) {
+    var boxes = flowBoxes(f.id);
+    var st = flowStats(boxes);
+    var lines = ["🚚 " + flowLabel(f), "Date: " + fmtDate(f.date),
+      "Boxes: " + st.count + " · Total weight: " + fmtKg(st.weight) + " kg"];
+    boxes.forEach(function (b) {
+      lines.push("");
+      lines.push("📦 Box " + boxDisplayNo(b) + " — " + b.length + "×" + b.width + "×" + b.height + " cm · " + fmtKg(b.weightKg) + " kg");
+      lines.push(boxItemsText(b));
+    });
+    var sid = flowStoreId(f);
+    var store = sid ? storeById(sid) : null;
+    var wa = store && store.whatsapp ? store.whatsapp : "";
+    return "https://wa.me/" + wa + "?text=" + encodeURIComponent(lines.join("\n"));
+  }
+  // Labelled-grid card for one box (flow detail + loose-boxes
+  // detail) — same visual language as the purchase card
+  // (.pcard / .pgrid), with the per-box WhatsApp Share and, for
+  // the owner, a Delete button. Layout (v24, owner's order):
+  // the title carries "Box N" and the weight (each shown ONCE —
+  // no Box No / Weight / Date grid cells; the date lives at
+  // flow level), the grid keeps Dimensions + Store, and the
+  // items render big (.items-lg) — they are the card's point.
+  function boxCardHtml(b, inFlow) {
     function cell(label, valueHtml) {
       return '<div class="pcell"><span class="plabel">' + label + '</span><span class="pval">' + valueHtml + "</span></div>";
     }
     var items = D.parseBoxItems(b.items);
     var itemsHtml = items.length
-      ? '<div class="pcard-items">' + items.map(function (i) {
+      ? '<div class="pcard-items items-lg">' + items.map(function (i) {
           return '<div class="pitem"><span>' + esc(i.name) + '</span><span>× ' + esc(i.qty) + "</span></div>";
         }).join("") + "</div>"
       : "";
     return '<div class="list-row pcard">' +
-      '<div class="pcard-top"><span class="pcard-title">📦 Box ' + esc(b.boxNo || "· " + fmtDate(b.date)) + '</span>' +
+      '<div class="pcard-top"><span class="pcard-title">📦 Box ' + boxDisplayNo(b) + '</span>' +
       '<span class="pcard-amt">' + esc(fmtKg(b.weightKg)) + " kg</span></div>" +
       '<div class="pgrid">' +
-      cell("Box No", esc(b.boxNo || "—")) +
-      cell("Weight", esc(fmtKg(b.weightKg)) + " kg") +
       cell("Dimensions", esc(b.length) + "×" + esc(b.width) + "×" + esc(b.height) + " cm") +
       cell("Store", esc(storeName(b.storeId))) +
-      cell("Date", esc(fmtDate(b.date))) +
-      "</div>" + itemsHtml + "</div>";
+      "</div>" + itemsHtml +
+      '<div class="btn-row"><a class="btn wa small" style="text-decoration:none" target="_blank" rel="noopener" href="' + boxWaUrl(b) + '">WhatsApp Share</a>' +
+      (canEditBox() ? '<button class="btn secondary small" data-boxedit="' + b.id + '">✏️ Edit</button>' : "") +
+      (inFlow && canEditBox() ? '<button class="btn secondary small" data-boxremoveflow="' + b.id + '">↩ Remove from Flow</button>' : "") +
+      (isOwner() ? '<button class="btn red small" data-boxdel="' + b.id + '">Delete</button>' : "") +
+      "</div></div>";
   }
 
   function flowCardHtml(f) {
@@ -1894,7 +1960,7 @@
     var boxes = flowBoxes(dr.id);
     var st = flowStats(boxes);
     var rows = boxes.map(function (b) {
-      return '<div class="draft-row"><span>📦 Box ' + esc(b.boxNo || "· " + fmtDate(b.date)) + " — " + esc(fmtKg(b.weightKg)) + " kg</span>" +
+      return '<div class="draft-row"><span>📦 Box ' + boxDisplayNo(b) + " — " + esc(fmtKg(b.weightKg)) + " kg</span>" +
         '<button type="button" class="icon-btn draft-x" data-draftdel="' + b.id + '" aria-label="Remove box from draft">✕</button></div>';
     }).join("");
     return '<div class="draft-panel"><div class="draft-head">📝 ' +
@@ -1989,11 +2055,13 @@
       cell("Total Items", String(st.items)) +
       cell("Date", esc(fmtDate(f.date))) +
       "</div></div>" +
+      '<div class="btn-row" style="margin:0 0 12px"><a class="btn wa" style="text-decoration:none;flex:1;text-align:center" target="_blank" rel="noopener" href="' + flowWaUrl(f) + '">📲 WhatsApp Share — Full Waybill</a></div>' +
+      (canEditBox() ? '<div class="btn-row" style="margin:0 0 12px"><button class="btn secondary" id="flAddBox" style="flex:1">＋ Add Box to this Flow</button></div>' : "") +
       courierSectionHtml(f) +
       amzDispatchHtml(f) +
       '<div class="section-title">Boxes in this Flow</div>';
     if (!boxes.length) html += '<div class="empty"><span class="big">🧰</span>No boxes in this flow.</div>';
-    html += boxes.map(boxCardHtml).join("");
+    html += boxes.map(function (b) { return boxCardHtml(b, true); }).join("");
     // Owner-only Delete Waybill (v21, two-tap confirm — same
     // pattern as the other deletes): removes the flow record AND
     // every box inside it in one action. Managers and the stock
@@ -2012,6 +2080,19 @@
       }
       html += "</div>";
     }
+    return html + "</div>";
+  }
+
+  // Detail view for loose boxes (v24) — boxes that belong to no
+  // waybill, reached from the "📦 Loose Boxes (N)" card in the
+  // flows area. Same box cards as inside a flow, per-box
+  // WhatsApp Share and owner Delete included.
+  function looseDetailView(boxes) {
+    var html = '<div class="view">' +
+      '<button class="btn secondary small" id="looseBack">← Back to Boxes</button>' +
+      '<div class="section-title">📦 Loose Boxes (' + boxes.length + ")</div>";
+    if (!boxes.length) html += '<div class="empty"><span class="big">🧰</span>No loose boxes.</div>';
+    html += boxes.map(function (b) { return boxCardHtml(b, false); }).join("");
     return html + "</div>";
   }
 
@@ -2069,6 +2150,15 @@
       if (openFlow && openFlow.status === "done" && flowIsLive(openFlow) && canSeeFlow(openFlow)) return flowDetailView(openFlow);
       state.flowOpenId = null;
     }
+    // Loose-boxes detail (v24), opened from the Loose Boxes card.
+    // If the visible loose boxes are gone (e.g. the last one was
+    // just deleted), fall back to the main Boxes view.
+    if (state.looseOpen) {
+      var lFilter = canFlow() ? state.boxStoreId : myStoreId();
+      var lVis = looseBoxes().filter(function (b) { return lFilter === "ALL" || b.storeId === lFilter; });
+      if (lVis.length) return looseDetailView(lVis);
+      state.looseOpen = false;
+    }
     var dr = draftFlow();
     var building = !!(dr && canFlow());
     // Owner & stock browse every store; a manager is locked to
@@ -2083,8 +2173,6 @@
       return '<button type="button" class="spick-btn' + (filter === id ? " on" : "") + '" data-boxfilter="' + id + '">' +
         esc(label) + ' <span class="spick-count">(' + count + ")</span></button>";
     }).join("");
-    var list = d.boxes.filter(function (b) { return filter === "ALL" || b.storeId === filter; })
-      .sort(function (a, b) { return String(b.createdAt).localeCompare(String(a.createdAt)); });
     if (!state.boxItems.length) state.boxItems = [{ name: "", qty: "" }];
     var bf = state.boxForm || {};
     var bfDate = state.boxFormDay === todayStr() && bf.date ? bf.date : todayStr();
@@ -2104,7 +2192,7 @@
     // "✓ Make Flow" button finishes it (1 box or 10, same way).
     // "Save as Loose Box" stays as the small secondary option.
     // The form is owner + stock only. A manager opening Boxes
-    // sees the flows and the packed-box list, no form.
+    // sees the flows list, no form.
     var pickNames = itemNames(state.bxStore || (d.stores[0] && d.stores[0].id));
     var pickHtml = pickNames.length
       ? '<div class="item-pick">' + pickNames.map(function (n) {
@@ -2112,12 +2200,30 @@
             itemThumbHtml(n) + "<span>" + esc(n) + "</span></button>";
         }).join("") + "</div>"
       : '<p class="small mut" style="margin:2px 2px 0">No saved items yet — type the item name above.</p>';
+    // Form modes (v24): normal waybill builder, Edit Box (in
+    // place, pre-filled), or Add Box bound to a completed flow.
+    var editBox = state.editBoxId ? boxById(state.editBoxId) : null;
+    if (state.editBoxId && !editBox) state.editBoxId = null;
+    var addFlow = state.addToFlowId ? flowById(state.addToFlowId) : null;
+    if (state.addToFlowId && !addFlow) state.addToFlowId = null;
+    var formMode = editBox ? "edit" : (addFlow ? "add" : "normal");
     var html = '<div class="view">';
     if (canFlow()) {
-    html += '<div class="card" id="bxFormCard"><h3>🧰 Pack a Box' + (building ? " — Waybill" : "") + "</h3>" +
-      (building ? draftPanelHtml(dr)
-                : '<p class="small mut" style="margin:2px 0 4px">Boxes saved with “Save Box &amp; Add Another” collect into one waybill — tap ✓ Make Flow when done. Ek box ka bhi flow banta hai, 10 ka bhi.</p>') +
-      '<label class="flabel">Store</label>' + storePickHtml("bxStore", d.stores, state.bxStore || d.stores[0].id) +
+    var formTitle = formMode === "edit" ? "✏️ Edit Box"
+      : formMode === "add" ? "＋ Add Box — " + esc(flowLabel(addFlow))
+      : "🧰 Pack a Box" + (building ? " — Waybill" : "");
+    var formNote = formMode === "edit"
+      ? '<p class="small mut" style="margin:2px 0 4px">Editing Box ' + boxDisplayNo(editBox) + " — Save Changes updates it in place (same flow, same position).</p>"
+      : formMode === "add"
+      ? '<p class="small mut" style="margin:2px 0 4px">This box joins <b>' + esc(flowLabel(addFlow)) + "</b> directly.</p>"
+      : (building ? draftPanelHtml(dr)
+                : '<p class="small mut" style="margin:2px 0 4px">Boxes saved with “Save Box &amp; Add Another” collect into one waybill — tap ✓ Make Flow when done. Ek box ka bhi flow banta hai, 10 ka bhi.</p>');
+    var formStores = formMode === "add"
+      ? storePickHtml("bxStore", [storeById(flowStoreId(addFlow))], flowStoreId(addFlow))
+      : storePickHtml("bxStore", d.stores, state.bxStore || d.stores[0].id);
+    html += '<div class="card" id="bxFormCard"><h3>' + formTitle + "</h3>" +
+      formNote +
+      '<label class="flabel">Store</label>' + formStores +
       '<label class="flabel">Box No</label><input class="finput" id="bxNo" placeholder="e.g. B14" value="' + esc(bf.boxNo || "") + '">' +
       '<label class="flabel">Weight (KG)</label><input class="finput" id="bxWeight" type="number" min="0" step="0.1" placeholder="e.g. 12.5" value="' + esc(bf.weight || "") + '">' +
       '<label class="flabel">Dimensions (cm) — L × W × H</label>' +
@@ -2132,19 +2238,26 @@
       '<div class="sk-sub">📦 All Items — tap to add</div>' + pickHtml +
       '<label class="flabel">Date</label><input class="finput" id="bxDate" type="date" value="' + bfDate + '">' +
       '<div id="bxWarn"></div>' +
-      '<div class="btn-row"><button class="btn" id="bxAddAnother">Save Box &amp; Add Another</button></div>';
-    if (building) {
+      (formMode === "edit"
+        ? '<div class="btn-row"><button class="btn" id="bxEditSave">💾 Save Changes</button><button class="btn secondary" id="bxModeCancel">Cancel</button></div></div>'
+        : formMode === "add"
+        ? '<div class="btn-row"><button class="btn" id="bxAddToFlowSave">💾 Save Box to Flow</button><button class="btn secondary" id="bxModeCancel">Cancel</button></div></div>'
+        : '<div class="btn-row"><button class="btn" id="bxAddAnother">Save Box &amp; Add Another</button></div>');
+    if (formMode === "normal" && building) {
       var dst = flowStats(flowBoxes(dr.id));
       html += '<div class="btn-row"><button class="btn green" id="bxMakeFlow"' + (dst.count ? "" : " disabled") + ">✓ Make Flow</button>" +
         '<button class="btn secondary" id="bxDiscardDraft">Discard Waybill</button></div>';
     }
-    html += '<div class="btn-row"><button class="btn secondary" id="bxSave">Save as Loose Box</button></div></div>';
+    if (formMode === "normal") {
+      html += '<div class="btn-row"><button class="btn secondary" id="bxSave">Save as Loose Box</button></div></div>';
+    }
     } // end of the owner/stock-only Pack a Box form
 
     /* ----- Flows / Waybills section ----- */
-    html += '<div class="section-title">🚚 Flows / Waybills</div>';
+    html += '<div class="section-title">🚚 Flows / Waybills</div>' +
+      '<div class="store-pick" style="margin-bottom:12px">' + chipHtml + "</div>";
     // Completed flows visible to this user, following the store
-    // filter chips below (a manager only ever sees their store).
+    // filter chips above (a manager only ever sees their store).
     // Zero-box completed flows are excluded (flowIsLive), which
     // also keeps them out of the totals strip computed below.
     var done = flowsArr().filter(function (f) { return f.status === "done" && flowIsLive(f) && canSeeFlow(f); })
@@ -2169,27 +2282,17 @@
     if (!done.length) html += '<div class="empty"><span class="big">🚚</span>No flows yet.</div>';
     html += done.map(flowCardHtml).join("");
 
-    html += '<div class="section-title">Packed Boxes</div>' +
-      '<div class="store-pick" style="margin-bottom:12px">' + chipHtml + "</div>";
-    if (!list.length) html += '<div class="empty"><span class="big">🧰</span>No boxes packed yet.</div>';
-    html += list.map(function (b) {
-      var label = b.boxNo ? "Box " + b.boxNo : "Box · " + fmtDate(b.date);
-      var fno = flowLabelOf(b);
-      var itemsText = boxItemsText(b);
-      var msg = "📦 " + label + (fno ? "\nWaybill: " + fno : "") + "\nStore: " + storeName(b.storeId) +
-        "\nWeight: " + b.weightKg + " kg\nSize: " + b.length + "×" + b.width + "×" + b.height + " cm" +
-        "\nItems:\n" + itemsText + "\nDate: " + fmtDate(b.date);
-      var st = storeById(b.storeId);
-      var wa = "https://wa.me/" + (st && st.whatsapp ? st.whatsapp : "") + "?text=" + encodeURIComponent(msg);
-      return '<div class="list-row"><div class="lr-top"><span class="lr-title">' + esc(label) +
-        (fno ? ' <span class="badge purple">🚚 ' + esc(fno) + "</span>" : "") + '</span>' +
-        '<span class="lr-amt">' + esc(b.weightKg) + " kg</span></div>" +
-        '<div class="lr-sub">' + esc(storeName(b.storeId)) + " · " + esc(b.length) + "×" + esc(b.width) + "×" + esc(b.height) + " cm · " + fmtDate(b.date) +
-        "\n" + esc(itemsText) + "</div>" +
-        '<div class="btn-row"><a class="btn wa small" style="text-decoration:none" target="_blank" rel="noopener" href="' + wa + '">WhatsApp Share</a>' +
-        (isOwner() ? '<button class="btn red small" data-boxdel="' + b.id + '">Delete</button>' : "") +
-        "</div></div>";
-    }).join("");
+    // Loose boxes (v24): boxes that belong to no waybill get ONE
+    // card here in the flows area — there is no separate Packed
+    // Boxes list anymore (owner's order): boxes are seen inside
+    // their flow, and loose ones inside this card's detail view.
+    var looseVis = looseBoxes().filter(function (b) { return filter === "ALL" || b.storeId === filter; });
+    if (looseVis.length) {
+      html += '<div class="list-row flow-card" data-looseopen="1">' +
+        '<div class="lr-top"><span class="lr-title">📦 Loose Boxes (' + looseVis.length + ")</span></div>" +
+        '<div class="lr-sub">Boxes not in any waybill</div>' +
+        '<div class="small mut" style="margin-top:6px">Tap to see the boxes inside →</div></div>';
+    }
     return html + "</div>";
   }
   function readBoxItems() {
@@ -2230,12 +2333,108 @@
       state.boxForm = null; state.boxFormDay = null;
       if (rec.flowId) {
         state.bxStore = rec.storeId; // next box starts on the store just used
-        toast("Box added to flow ✔ (" + flowBoxes(rec.flowId).length + " in draft)");
+        var fDone = flowById(rec.flowId);
+        if (state.addToFlowId === rec.flowId && fDone && fDone.status === "done") {
+          // Added to an existing completed flow (v24): go back
+          // into that flow's detail.
+          state.addToFlowId = null;
+          state.flowOpenId = rec.flowId;
+          toast("Box added to " + flowLabel(fDone) + " ✔");
+        } else {
+          toast("Box added to flow ✔ (" + flowBoxes(rec.flowId).length + " in draft)");
+        }
       } else {
         toast("Box packed ✔");
       }
       render();
     });
+  }
+  // Direct box edit (v24, owner's order): the Pack a Box form
+  // opens pre-filled with the box's data; saving updates the
+  // SAME record in place — same flow membership, same createdAt,
+  // so the box keeps its position (and per-flow number). No
+  // approval request and no stock-warning interstitial: the
+  // derived figures (godown stock, Amazon Received) simply
+  // follow the new quantities, and any negative stock surfaces
+  // in the owner/manager Home Reminders as usual.
+  function startBoxEdit(id) {
+    var b = boxById(id);
+    if (!b) return;
+    state.editBoxId = id; state.addToFlowId = null;
+    state.bxStore = b.storeId;
+    state.boxForm = { boxNo: b.boxNo || "", weight: b.weightKg || "", length: b.length || "", width: b.width || "", height: b.height || "", date: b.date || todayStr() };
+    state.boxFormDay = todayStr();
+    var items = D.parseBoxItems(b.items);
+    state.boxItems = items.length ? items.map(function (it) { return { name: it.name, qty: String(it.qty) }; }) : [{ name: "", qty: "" }];
+    state.boxWarn = null; state.bxDraft = null;
+    state.flowOpenId = null; state.looseOpen = false;
+    render(); window.scrollTo(0, 0);
+  }
+  function saveBoxEdit() {
+    var b = state.editBoxId ? boxById(state.editBoxId) : null;
+    if (!b) { cancelBoxFormMode(); return; }
+    readBoxForm();
+    var itemLines = state.boxItems.map(function (it) {
+      var name = cleanName(it.name);
+      var qty = parseFloat(it.qty);
+      if (!isFinite(qty) || qty <= 0) qty = name ? 1 : 0;
+      return { name: name, qty: qty };
+    }).filter(function (it) { return it.name && it.qty > 0; });
+    if (!itemLines.length) { $("#bxWarn").innerHTML = '<div class="err">Add at least one item inside the box.</div>'; return; }
+    var patch = {
+      date: $("#bxDate").value || b.date,
+      boxNo: $("#bxNo").value.trim(),
+      storeId: pickVal("bxStore") || b.storeId,
+      weightKg: parseFloat($("#bxWeight").value) || 0,
+      length: parseFloat($("#bxL").value) || 0,
+      width: parseFloat($("#bxW").value) || 0,
+      height: parseFloat($("#bxH").value) || 0,
+      items: itemLines,
+      itemsText: itemLines.map(function (it) { return it.name + " x " + formatQty(it.qty); }).join("\n")
+    };
+    D.update("boxes", b.id, patch).then(function () {
+      toast("Box updated ✔");
+      exitBoxFormMode(b);
+    });
+  }
+  // "＋ Add Box" on a completed flow (v24): the Pack a Box form
+  // opens bound to that flow and its store; saving runs through
+  // saveBoxFromForm with the flow's id, so the 10-box waybill
+  // limit and the usual guards apply to additions too.
+  function startAddToFlow(flowId) {
+    var f = flowById(flowId);
+    if (!f) return;
+    state.addToFlowId = flowId; state.editBoxId = null;
+    state.bxStore = flowStoreId(f);
+    state.boxForm = null; state.boxFormDay = null;
+    state.boxItems = [{ name: "", qty: "" }];
+    state.boxWarn = null; state.bxDraft = null;
+    state.flowOpenId = null; state.looseOpen = false;
+    render(); window.scrollTo(0, 0);
+  }
+  // Leave an edit/add form mode and return to where it was
+  // entered from (the box's flow detail, the loose detail, or
+  // the completed flow for Add Box).
+  function exitBoxFormMode(boxRec) {
+    state.editBoxId = null; state.addToFlowId = null;
+    state.boxItems = [{ name: "", qty: "" }];
+    state.boxForm = null; state.boxFormDay = null;
+    state.boxWarn = null; state.bxDraft = null;
+    if (boxRec && boxRec.flowId) { state.flowOpenId = boxRec.flowId; state.looseOpen = false; }
+    else if (boxRec) { state.looseOpen = true; state.flowOpenId = null; }
+    render(); window.scrollTo(0, 0);
+  }
+  function cancelBoxFormMode() {
+    var b = state.editBoxId ? boxById(state.editBoxId) : null;
+    var f = state.addToFlowId ? flowById(state.addToFlowId) : null;
+    state.editBoxId = null; state.addToFlowId = null;
+    state.boxItems = [{ name: "", qty: "" }];
+    state.boxForm = null; state.boxFormDay = null;
+    state.boxWarn = null; state.bxDraft = null;
+    if (b && b.flowId) state.flowOpenId = b.flowId;
+    else if (b) state.looseOpen = true;
+    else if (f) state.flowOpenId = f.id;
+    render(); window.scrollTo(0, 0);
   }
   // "Save Box & Add Another": the box joins the current waybill.
   // There is NO separate "start flow" step (v20) — when no draft
@@ -2252,6 +2451,16 @@
   // box joins the current flow, null for a loose box. Keeps the
   // existing negative-stock warning (Pack Anyway / Go Back).
   function saveBoxFromForm(flowId) {
+    // Waybill limit (v24, owner's rule): a flow holds at most
+    // 10 boxes. The 11th box is refused — the waybill must be
+    // made (✓ Make Flow) before more boxes can join a new one.
+    if (flowId && flowBoxes(flowId).length >= 10) {
+      var fullMsg = "Waybill full — 10 boxes ho gaye, pehle ✓ Make Flow karein";
+      toast(fullMsg);
+      var wEl = $("#bxWarn");
+      if (wEl) wEl.innerHTML = '<div class="err">' + fullMsg + "</div>";
+      return;
+    }
     readBoxForm();
     var itemLines = state.boxItems.map(function (it) {
       var name = cleanName(it.name);
@@ -2362,6 +2571,44 @@
       document.querySelectorAll("[data-flowdel2]").forEach(function (b) {
         b.addEventListener("click", function () { deleteFlow(b.getAttribute("data-flowdel2")); });
       });
+      // Per-box Delete inside the flow detail (owner only — the
+      // button only renders for the owner).
+      document.querySelectorAll("[data-boxdel]").forEach(function (b) {
+        b.addEventListener("click", function () {
+          D.remove("boxes", b.getAttribute("data-boxdel")).then(function () { toast("Box deleted"); render(); });
+        });
+      });
+      // Direct box/flow editing (v24): ＋ Add Box, per-box Edit
+      // and Remove-from-Flow (owner + stock only — the controls
+      // only render for them).
+      var flAdd = $("#flAddBox");
+      if (flAdd) flAdd.addEventListener("click", function () { startAddToFlow(state.flowOpenId); });
+      document.querySelectorAll("[data-boxedit]").forEach(function (b) {
+        b.addEventListener("click", function () { startBoxEdit(b.getAttribute("data-boxedit")); });
+      });
+      document.querySelectorAll("[data-boxremoveflow]").forEach(function (b) {
+        b.addEventListener("click", function () {
+          D.update("boxes", b.getAttribute("data-boxremoveflow"), { flowId: null }).then(function () {
+            toast("Box removed from flow — it is now a loose box");
+            render();
+          });
+        });
+      });
+      return;
+    }
+    if (state.looseOpen) {
+      var looseBackBtn = $("#looseBack");
+      if (looseBackBtn) looseBackBtn.addEventListener("click", function () {
+        state.looseOpen = false; render(); window.scrollTo(0, 0);
+      });
+      document.querySelectorAll("[data-boxdel]").forEach(function (b) {
+        b.addEventListener("click", function () {
+          D.remove("boxes", b.getAttribute("data-boxdel")).then(function () { toast("Box deleted"); render(); });
+        });
+      });
+      document.querySelectorAll("[data-boxedit]").forEach(function (b) {
+        b.addEventListener("click", function () { startBoxEdit(b.getAttribute("data-boxedit")); });
+      });
       return;
     }
     document.querySelectorAll("[data-boxfilter]").forEach(function (b) {
@@ -2374,9 +2621,23 @@
     });
     document.querySelectorAll("[data-flowopen]").forEach(function (c) {
       c.addEventListener("click", function () {
+        state.editBoxId = null; state.addToFlowId = null;
         state.flowOpenId = c.getAttribute("data-flowopen"); render(); window.scrollTo(0, 0);
       });
     });
+    document.querySelectorAll("[data-looseopen]").forEach(function (c) {
+      c.addEventListener("click", function () {
+        state.editBoxId = null; state.addToFlowId = null;
+        state.looseOpen = true; render(); window.scrollTo(0, 0);
+      });
+    });
+    // Pack a Box form modes (v24): Edit Box / Add Box to Flow.
+    var bxEditSave = $("#bxEditSave");
+    if (bxEditSave) bxEditSave.addEventListener("click", saveBoxEdit);
+    var bxAddFlowSave = $("#bxAddToFlowSave");
+    if (bxAddFlowSave) bxAddFlowSave.addEventListener("click", function () { saveBoxFromForm(state.addToFlowId); });
+    var bxModeCancel = $("#bxModeCancel");
+    if (bxModeCancel) bxModeCancel.addEventListener("click", cancelBoxFormMode);
     document.querySelectorAll("[data-draftdel]").forEach(function (b) {
       b.addEventListener("click", function () {
         readBoxForm();
@@ -4281,7 +4542,7 @@
           flowCourierMap[f.id] = canSeeCourier() && flowCourier(f) > 0 ? flowCourier(f) : "";
         });
         aoa = [["Date", "Box No", "Store", "Weight KG", "Length", "Width", "Height", "Items", "Packed By", "Flow", "Courier"]].concat(brows.map(function (b) {
-          return [fmtDate(b.date), b.boxNo, storeName(b.storeId), b.weightKg, b.length, b.width, b.height, boxItemsText(b), b.packedBy,
+          return [fmtDate(b.date), boxDisplayNo(b), storeName(b.storeId), b.weightKg, b.length, b.width, b.height, boxItemsText(b), b.packedBy,
             b.flowId ? (flowMap[b.flowId] || "") : "",
             b.flowId ? (flowCourierMap[b.flowId] || "") : ""];
         }));
