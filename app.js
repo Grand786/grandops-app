@@ -516,7 +516,7 @@
       '<div class="kv"><span class="mut">Funds Added</span><b class="pos">+ ' + fmtR(st.fundsAdded) + '</b></div>' +
       '<div class="kv"><span class="mut">Transfers In / Out</span><b>' + fmtR(st.transfersIn) + " / " + fmtR(st.transfersOut) + '</b></div>' +
       '<div class="kv"><span class="mut">Purchases</span><b class="neg">− ' + fmtR(st.purchases) + '</b></div>' +
-      '<div class="kv"><span class="mut">Courier Paid (Waybills)</span><b>' + fmtR(storeCourierTotal(st.store.id)) + '</b></div>' +
+      (canSeeCourier() ? '<div class="kv"><span class="mut">Courier Paid (Waybills)</span><b>' + fmtR(storeCourierTotal(st.store.id)) + '</b></div>' : "") +
       '<div class="kv"><span class="mut">Balance</span><b style="font-size:17px">' + fmtR(st.balance) + '</b></div>' +
       '<div class="kv"><span class="owes">Owes ' + fmtR(st.owes) + '</span><span class="gets">Gets ' + fmtR(st.gets) + '</span></div>' +
       "</div>" +
@@ -1316,7 +1316,19 @@
   function canFlow() { return isOwner() || isStock(); }
   // Courier charge recorded on a flow (0 = not recorded yet).
   function flowCourier(f) { return f && +f.courierAmount > 0 ? +f.courierAmount : 0; }
-  function canCourier() { return isOwner() || isStock(); }
+  // Courier is recorded by the owner, or by the manager of the
+  // store the waybill belongs to. The stock person (who packs the
+  // boxes) only views the amount — no add/edit controls.
+  function canCourier(f) {
+    if (isOwner()) return true;
+    if (isStock()) return false;
+    return !!f && flowStoreId(f) === myStoreId();
+  }
+  // Courier PRICES are visible only to the owner and to managers
+  // (a manager only ever sees their own store's flows anyway).
+  // The stock person must not see courier amounts anywhere —
+  // not in flow details, list cards, totals, or store summaries.
+  function canSeeCourier() { return !isStock(); }
   // The store a flow belongs to: its stamped storeId, falling back
   // to the store of its first box.
   function flowStoreId(f) {
@@ -1383,7 +1395,7 @@
       '<span class="lr-amt">' + st.count + (st.count === 1 ? " box" : " boxes") + "</span></div>" +
       '<div class="lr-sub">' + esc(fmtDate(f.date)) + " · " + esc(stores) +
       "\n" + esc(fmtKg(st.weight)) + " kg total · " + st.items + " items" +
-      "\n🚚 Courier " + (flowCourier(f) > 0 ? esc(fmtR(flowCourier(f))) : "—") +
+      (canSeeCourier() ? "\n🚚 Courier " + (flowCourier(f) > 0 ? esc(fmtR(flowCourier(f))) : "—") : "") +
       "\nBy " + esc(f.createdBy || "") + "</div>" +
       '<div class="small mut" style="margin-top:6px">Tap to see the boxes inside →</div></div>';
   }
@@ -1422,11 +1434,15 @@
   }
 
   // "🚚 Courier" section of a completed flow's detail: shows the
-  // recorded charge (amount · date · by) or, for owner + stock, an
-  // Add/Edit panel (amount + calendar date defaulting to today).
+  // recorded charge (amount · date · by) or, for the owner and the
+  // flow's own store manager, an Add/Edit panel (amount + calendar
+  // date defaulting to today). For the stock role the section is
+  // not rendered at all — courier prices are hidden from stock.
   function courierSectionHtml(f) {
+    // Stock never sees courier prices — the section is absent.
+    if (!canSeeCourier()) return "";
     var amt = flowCourier(f);
-    var editable = canCourier();
+    var editable = canCourier(f);
     var open = editable && state.courierPanel === f.id;
     var html = '<div class="card courier-card"><h3>🚚 Courier</h3>';
     if (amt > 0) {
@@ -1542,7 +1558,12 @@
         '<button class="icon-btn bx-del" data-i="' + i + '" type="button" title="Remove item">×</button></div>';
     }).join("");
 
-    var html = '<div class="view"><div class="card" id="bxFormCard"><h3>🧰 Pack a Box' + (building ? " — Draft Flow" : "") + "</h3>" +
+    // The Pack a Box form — loose saves and the flow-building
+    // variant alike — is owner + stock only. A manager opening
+    // Boxes sees the flows and the packed-box list, no form.
+    var html = '<div class="view">';
+    if (canFlow()) {
+    html += '<div class="card" id="bxFormCard"><h3>🧰 Pack a Box' + (building ? " — Draft Flow" : "") + "</h3>" +
       (building ? draftPanelHtml(dr) : "") +
       '<label class="flabel">Store</label>' + storePickHtml("bxStore", d.stores, state.bxStore || d.stores[0].id) +
       '<label class="flabel">Box No</label><input class="finput" id="bxNo" placeholder="e.g. B14" value="' + esc(bf.boxNo || "") + '">' +
@@ -1566,6 +1587,7 @@
     } else {
       html += '<div class="btn-row"><button class="btn" id="bxSave">Save Box</button></div></div>';
     }
+    } // end of the owner/stock-only Pack a Box form
 
     /* ----- Flows / Waybills section ----- */
     html += '<div class="section-title">🚚 Flows / Waybills</div>';
@@ -1588,7 +1610,7 @@
         '<div><span class="ft-lab">Waybills</span><span class="ft-val">' + done.length + "</span></div>" +
         '<div><span class="ft-lab">Boxes</span><span class="ft-val">' + tBoxes + "</span></div>" +
         '<div><span class="ft-lab">Total Weight</span><span class="ft-val">' + esc(fmtKg(tWeight)) + " kg</span></div>" +
-        '<div><span class="ft-lab">Total Courier</span><span class="ft-val">' + esc(fmtR(tCourier)) + "</span></div></div>";
+        (canSeeCourier() ? '<div><span class="ft-lab">Total Courier</span><span class="ft-val">' + esc(fmtR(tCourier)) + "</span></div>" : "") + "</div>";
     }
     if (canFlow() && !dr) {
       html += '<button class="btn secondary flow-new" id="flNew">＋ New Flow (Waybill)</button>' +
@@ -2040,7 +2062,8 @@
         var flowMap = {}, flowCourierMap = {};
         (d.flows || []).forEach(function (f) {
           flowMap[f.id] = flowLabel(f);
-          flowCourierMap[f.id] = flowCourier(f) > 0 ? flowCourier(f) : "";
+          // Stock exports must not leak courier prices either.
+          flowCourierMap[f.id] = canSeeCourier() && flowCourier(f) > 0 ? flowCourier(f) : "";
         });
         aoa = [["Date", "Box No", "Store", "Weight KG", "Length", "Width", "Height", "Items", "Packed By", "Flow", "Courier"]].concat(brows.map(function (b) {
           return [fmtDate(b.date), b.boxNo, storeName(b.storeId), b.weightKg, b.length, b.width, b.height, boxItemsText(b), b.packedBy,
