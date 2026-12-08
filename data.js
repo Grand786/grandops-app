@@ -42,7 +42,7 @@
       var key = name.toLowerCase();
       if (!name || seen[key]) return;
       seen[key] = true;
-      out.push({ id: "item_" + (out.length + 1), name: name, addedBy: "officecentral786@gmail.com", image: "", sku: "" });
+      out.push({ id: "item_" + (out.length + 1), name: name, addedBy: "officecentral786@gmail.com", image: "", sku: "", asin: "", storeId: null });
     }
     (purchases || []).forEach(function (p) {
       (p.items || []).forEach(function (it) { push(typeof it === "string" ? it : it && it.name); });
@@ -65,7 +65,7 @@
       var key = rec.name.toLowerCase();
       if (seen[key]) return;
       seen[key] = true;
-      db.items.push({ id: uid("item"), name: rec.name, addedBy: rec.addedBy, image: "", sku: "" });
+      db.items.push({ id: uid("item"), name: rec.name, addedBy: rec.addedBy, image: "", sku: "", asin: "", storeId: null });
       changed = true;
     });
     return changed;
@@ -395,7 +395,7 @@
         var key = rec.name.toLowerCase();
         if (seen[key]) return;
         seen[key] = true;
-        var copy = { id: uid("item"), name: rec.name, addedBy: rec.addedBy, image: "", sku: "" };
+        var copy = { id: uid("item"), name: rec.name, addedBy: rec.addedBy, image: "", sku: "", asin: "", storeId: null };
         this._cache.items.push(copy);
         missing.push(copy);
       }, this);
