@@ -51,6 +51,7 @@
     amzSalePanel: null,   // amazon item name whose Amazon Sale panel is open
     amzSaleDelConfirm: null, // amzSales id awaiting a second tap to delete
     amzDispatch: null,    // flow id whose "Sent to Amazon" panel is open
+    flowDelConfirm: null, // flow id awaiting a second tap on Delete Waybill (owner)
     amzImport: null,      // {fileName, rows} parsed report awaiting preview/apply
     itemsFile: null,      // {fileName, data, storeId} parsed Items File awaiting preview/apply
     purchMode: "list",    // purchases view: "list" | "supplier"
@@ -578,7 +579,7 @@
   function bindShell() {
     document.querySelectorAll("[data-nav]").forEach(function (b) {
       b.addEventListener("click", function () {
-        state.view = b.getAttribute("data-nav"); state.reqPanel = null; state.duePanel = null; state.flowOpenId = null; state.courierPanel = null; state.amzDispatch = null; render();
+        state.view = b.getAttribute("data-nav"); state.reqPanel = null; state.duePanel = null; state.flowOpenId = null; state.courierPanel = null; state.amzDispatch = null; state.flowDelConfirm = null; render();
         window.scrollTo(0, 0);
       });
     });
@@ -755,7 +756,7 @@
   function stockHomeHtml() {
     var d = db();
     var boxes = d.boxes || [];
-    var done = flowsArr().filter(function (f) { return f.status === "done"; }).length;
+    var done = flowsArr().filter(function (f) { return f.status === "done" && flowIsLive(f); }).length;
     var dr = draftFlow();
     return '<div class="card"><h3>🧰 Boxes &amp; Waybills</h3>' +
       '<div class="kv"><span class="mut">Boxes packed</span><b>' + boxes.length + "</b></div>" +
@@ -1810,10 +1811,22 @@
     if (flowStoreId(f) === myStoreId()) return true;
     return flowBoxes(f.id).some(function (b) { return b.storeId === myStoreId(); });
   }
-  // Sum of courier charges over a store's completed flows.
+  // Safety net (v21): a COMPLETED flow with zero boxes is treated
+  // as if it does not exist — it is hidden from the flows list,
+  // the totals strip, home/store counts and its own detail view.
+  // The record itself is left untouched here; only the owner's
+  // Delete Waybill button (flow detail) removes records. Drafts
+  // are exempt: an empty draft is just a waybill not started yet.
+  function flowIsLive(f) {
+    if (!f) return false;
+    if (f.status !== "done") return true;
+    return flowBoxes(f.id).length > 0;
+  }
+  // Sum of courier charges over a store's completed flows
+  // (empty completed flows count for nothing — see flowIsLive).
   function storeCourierTotal(storeId) {
     return flowsArr().filter(function (f) {
-      return f.status === "done" && flowStoreId(f) === storeId;
+      return f.status === "done" && flowIsLive(f) && flowStoreId(f) === storeId;
     }).reduce(function (a, f) { return a + flowCourier(f); }, 0);
   }
   function fmtKg(n) { return String(Math.round((+n || 0) * 10) / 10); }
@@ -1972,6 +1985,24 @@
       '<div class="section-title">Boxes in this Flow</div>';
     if (!boxes.length) html += '<div class="empty"><span class="big">🧰</span>No boxes in this flow.</div>';
     html += boxes.map(boxCardHtml).join("");
+    // Owner-only Delete Waybill (v21, two-tap confirm — same
+    // pattern as the other deletes): removes the flow record AND
+    // every box inside it in one action. Managers and the stock
+    // role never see this. Derived figures (Amazon Received,
+    // godown stock) unwind on their own because they are computed
+    // from the boxes of dispatched flows.
+    if (isOwner()) {
+      html += '<div class="card" style="margin-top:12px"><h3>🗑 Delete Waybill</h3>' +
+        '<p class="small mut" style="margin:2px 0 4px">Owner only — deletes this waybill and all ' +
+        st.count + (st.count === 1 ? " box" : " boxes") + " inside it. This cannot be undone.</p>";
+      if (state.flowDelConfirm === f.id) {
+        html += '<div class="btn-row"><button class="btn red" data-flowdel2="' + f.id + '" type="button">⚠ Tap again to delete</button>' +
+          '<button class="btn secondary" data-flowdelcancel="' + f.id + '" type="button">Cancel</button></div>';
+      } else {
+        html += '<div class="btn-row"><button class="btn red" data-flowdel="' + f.id + '" type="button">🗑 Delete Waybill</button></div>';
+      }
+      html += "</div>";
+    }
     return html + "</div>";
   }
 
@@ -2000,13 +2031,33 @@
       render();
     });
   }
+  // Owner-only (v21): delete a completed waybill AND all of its
+  // boxes in one action — used to clear out test waybills the team
+  // made while trying the app. Deleting the boxes is what unwinds
+  // the derived figures: Amazon Received (boxes of dispatched
+  // flows) and godown stock are computed from boxes, so they drop
+  // on their own once the boxes are gone.
+  function deleteFlow(fid) {
+    var boxes = flowBoxes(fid);
+    var jobs = boxes.map(function (b) { return D.remove("boxes", b.id); });
+    Promise.all(jobs).then(function () { return D.remove("flows", fid); }).then(function () {
+      if (state.flowJustMade === fid) state.flowJustMade = null;
+      state.flowOpenId = null;
+      state.courierPanel = null;
+      state.amzDispatch = null;
+      state.flowDelConfirm = null;
+      toast("Waybill deleted ✔ — " + boxes.length + (boxes.length === 1 ? " box" : " boxes") + " removed with it");
+      render();
+      window.scrollTo(0, 0);
+    });
+  }
 
   /* ---------------- boxes ---------------- */
   function boxesView() {
     var d = db();
     if (state.flowOpenId) {
       var openFlow = flowById(state.flowOpenId);
-      if (openFlow && openFlow.status === "done" && canSeeFlow(openFlow)) return flowDetailView(openFlow);
+      if (openFlow && openFlow.status === "done" && flowIsLive(openFlow) && canSeeFlow(openFlow)) return flowDetailView(openFlow);
       state.flowOpenId = null;
     }
     var dr = draftFlow();
@@ -2085,7 +2136,9 @@
     html += '<div class="section-title">🚚 Flows / Waybills</div>';
     // Completed flows visible to this user, following the store
     // filter chips below (a manager only ever sees their store).
-    var done = flowsArr().filter(function (f) { return f.status === "done" && canSeeFlow(f); })
+    // Zero-box completed flows are excluded (flowIsLive), which
+    // also keeps them out of the totals strip computed below.
+    var done = flowsArr().filter(function (f) { return f.status === "done" && flowIsLive(f) && canSeeFlow(f); })
       .filter(function (f) {
         if (filter === "ALL") return true;
         if (flowStoreId(f) === filter) return true;
@@ -2237,7 +2290,7 @@
     if (state.flowOpenId) {
       var back = $("#flBack");
       if (back) back.addEventListener("click", function () {
-        state.flowOpenId = null; state.courierPanel = null; state.amzDispatch = null; render(); window.scrollTo(0, 0);
+        state.flowOpenId = null; state.courierPanel = null; state.amzDispatch = null; state.flowDelConfirm = null; render(); window.scrollTo(0, 0);
       });
       var crEdit = $("#crEdit");
       if (crEdit) crEdit.addEventListener("click", function () {
@@ -2282,6 +2335,18 @@
           toast("🚀 Waybill marked sent to Amazon ✔");
           render();
         });
+      });
+      // Delete Waybill (owner only, two-tap confirm).
+      document.querySelectorAll("[data-flowdel]").forEach(function (b) {
+        b.addEventListener("click", function () {
+          state.flowDelConfirm = b.getAttribute("data-flowdel"); render();
+        });
+      });
+      document.querySelectorAll("[data-flowdelcancel]").forEach(function (b) {
+        b.addEventListener("click", function () { state.flowDelConfirm = null; render(); });
+      });
+      document.querySelectorAll("[data-flowdel2]").forEach(function (b) {
+        b.addEventListener("click", function () { deleteFlow(b.getAttribute("data-flowdel2")); });
       });
       return;
     }
