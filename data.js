@@ -42,7 +42,7 @@
       var key = name.toLowerCase();
       if (!name || seen[key]) return;
       seen[key] = true;
-      out.push({ id: "item_" + (out.length + 1), name: name, addedBy: "officecentral786@gmail.com", image: "" });
+      out.push({ id: "item_" + (out.length + 1), name: name, addedBy: "officecentral786@gmail.com", image: "", sku: "" });
     }
     (purchases || []).forEach(function (p) {
       (p.items || []).forEach(function (it) { push(typeof it === "string" ? it : it && it.name); });
@@ -65,7 +65,7 @@
       var key = rec.name.toLowerCase();
       if (seen[key]) return;
       seen[key] = true;
-      db.items.push({ id: uid("item"), name: rec.name, addedBy: rec.addedBy, image: "" });
+      db.items.push({ id: uid("item"), name: rec.name, addedBy: rec.addedBy, image: "", sku: "" });
       changed = true;
     });
     return changed;
@@ -130,7 +130,8 @@
       users: users, stores: stores, suppliers: suppliers, items: items, funds: funds,
       purchases: purchases, transfers: [], requests: [], dues: [], boxes: boxes,
       flows: [], orders: [], sales: [],
-      settings: { stockEmail: "bula16022008@gmail.com" }
+      amzSales: [], amzSnapshots: [], amzStock: [],
+      settings: { stockEmail: "bula16022008@gmail.com", amzPrefixes: {} }
     };
   }
 
@@ -225,6 +226,49 @@
     });
   }
 
+  /* ---------------- AMAZON (FBA) STOCK ----------------
+     Stock's second stage: once a completed waybill/flow is
+     marked "Sent to Amazon" (flow.amazonSentAt), the items in
+     its boxes count as RECEIVED AT AMAZON for each box's store.
+     Amazon Left = Received − manual Amazon sales (amzSales)
+     − report-derived sales (amzStock.soldReport). The derived
+     figure comes from reconciling Seller Central inventory
+     snapshots against what the app expected to be left. */
+  // Map of itemName -> qty received at Amazon for one store.
+  function amzReceived(db, storeId) {
+    var sentFlowIds = {};
+    (db.flows || []).forEach(function (f) {
+      if (f.status === "done" && f.amazonSentAt) sentFlowIds[f.id] = true;
+    });
+    var map = {};
+    (db.boxes || []).forEach(function (b) {
+      if (!b.flowId || !sentFlowIds[b.flowId]) return;
+      if (b.storeId !== storeId) return;
+      parseBoxItems(b.items).forEach(function (it) {
+        map[it.name] = (map[it.name] || 0) + (+it.qty || 0);
+      });
+    });
+    return map;
+  }
+  /* Reconcile one snapshot row. Amazon says `snapLeft` units are
+     fulfillable right now; the app expected
+     received − soldManual − soldReportSoFar to be left. Any
+     shortfall must have sold on Amazon since the last snapshot:
+       derived      = max(0, received − soldManual − snapLeft)
+       soldReport'  = max(soldReportSoFar, derived)   (never goes down)
+       delta        = soldReport' − soldReportSoFar  (newly seen sales)
+     Because `received` is the all-time dispatched total, stock
+     dispatched between snapshots is handled automatically. If a
+     snapshot shows MORE than expected (returns, found stock),
+     soldReport stays put and the displayed Left simply follows
+     the formula — see computeAmzStock in app.js. */
+  function amzReconcile(soldReportSoFar, received, soldManual, snapLeft) {
+    var prev = +soldReportSoFar || 0;
+    var derived = Math.max(0, (+received || 0) - (+soldManual || 0) - (+snapLeft || 0));
+    var next = Math.max(prev, derived);
+    return { soldReport: next, delta: next - prev };
+  }
+
   function makeBillNo(d) {
     d = d || new Date();
     function p(n) { return String(n).padStart(2, "0"); }
@@ -253,6 +297,13 @@
       if (!Array.isArray(this._db.flows)) { this._db.flows = []; changed = true; }
       if (!Array.isArray(this._db.orders)) { this._db.orders = []; changed = true; }
       if (!Array.isArray(this._db.sales)) { this._db.sales = []; changed = true; }
+      if (!Array.isArray(this._db.amzSales)) { this._db.amzSales = []; changed = true; }
+      if (!Array.isArray(this._db.amzSnapshots)) { this._db.amzSnapshots = []; changed = true; }
+      if (!Array.isArray(this._db.amzStock)) { this._db.amzStock = []; changed = true; }
+      if (!this._db.settings) { this._db.settings = { stockEmail: "bula16022008@gmail.com" }; changed = true; }
+      if (!this._db.settings.amzPrefixes || typeof this._db.settings.amzPrefixes !== "object") {
+        this._db.settings.amzPrefixes = {}; changed = true;
+      }
       if (mergeItemCatalogue(this._db)) changed = true;
       if (changed) this._save();
       return Promise.resolve();
@@ -315,8 +366,9 @@
     },
     _loadAll: function () {
       var self = this, colls = ["users", "stores", "suppliers", "items", "funds", "purchases",
-        "transfers", "requests", "dues", "boxes", "flows", "orders", "sales"];
-      var cache = { settings: { stockEmail: "bula16022008@gmail.com" }, items: [] };
+        "transfers", "requests", "dues", "boxes", "flows", "orders", "sales",
+        "amzSales", "amzSnapshots", "amzStock"];
+      var cache = { settings: { stockEmail: "bula16022008@gmail.com", amzPrefixes: {} }, items: [] };
       var jobs = colls.map(function (c) {
         return self._fs.collection(c).get().then(function (snap) {
           cache[c] = snap.docs.map(function (d) { return Object.assign({ id: d.id }, d.data()); });
@@ -343,7 +395,7 @@
         var key = rec.name.toLowerCase();
         if (seen[key]) return;
         seen[key] = true;
-        var copy = { id: uid("item"), name: rec.name, addedBy: rec.addedBy, image: "" };
+        var copy = { id: uid("item"), name: rec.name, addedBy: rec.addedBy, image: "", sku: "" };
         this._cache.items.push(copy);
         missing.push(copy);
       }, this);
@@ -356,7 +408,7 @@
     },
     _seedRemote: function () {
       var self = this, seed = seedData(), batch = this._fs.batch();
-      ["users", "stores", "suppliers", "items", "funds", "purchases", "transfers", "requests", "dues", "boxes", "flows", "orders", "sales"]
+      ["users", "stores", "suppliers", "items", "funds", "purchases", "transfers", "requests", "dues", "boxes", "flows", "orders", "sales", "amzSales", "amzSnapshots", "amzStock"]
         .forEach(function (c) {
           seed[c].forEach(function (rec) {
             var copy = Object.assign({}, rec), id = copy.id; delete copy.id;
@@ -469,6 +521,8 @@
     seedData: seedData,
     computeStoreStats: computeStoreStats,
     computeStock: computeStock,
+    amzReceived: amzReceived,
+    amzReconcile: amzReconcile,
     parseBoxItems: parseBoxItems,
     buildItemCatalogue: buildItemCatalogue,
     makeBillNo: makeBillNo,

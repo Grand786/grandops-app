@@ -359,6 +359,10 @@ tr.sk-detail-row td{text-align:left; background:#fafaff; font-weight:500}
 .remind-ok{background:#d1fae5; border:1.5px solid #6ee7b7; color:#065f46; border-radius:12px;
   padding:11px 13px; font-size:14px; font-weight:700}
 
+/* ---------- Amazon stock stage ---------- */
+#skLoc{margin-bottom:12px}
+.amz-days{font-weight:800; color:var(--deep); white-space:nowrap}
+
 /* ---------- Print report (PDF export) ---------- */
 #printReport{display:none}
 @media print{

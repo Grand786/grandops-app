@@ -39,6 +39,12 @@
     salePanel: null,      // stock item name whose Record Sale panel is open
     saleWarn: null,       // {storeId, name, qty, date, left} sale pending "Record Anyway"
     saleDelConfirm: null, // sale id awaiting a second tap to delete
+    stockLoc: "godown",   // stock page location: "godown" | "amazon"
+    amzOpen: null,        // amazon item name whose detail row is open
+    amzSalePanel: null,   // amazon item name whose Amazon Sale panel is open
+    amzSaleDelConfirm: null, // amzSales id awaiting a second tap to delete
+    amzDispatch: null,    // flow id whose "Sent to Amazon" panel is open
+    amzImport: null,      // {fileName, rows} parsed report awaiting preview/apply
     purchMode: "list",    // purchases view: "list" | "supplier"
     supName: "",          // supplier chosen in the By Supplier view
     imgPick: null,        // {form, index} line whose 📷 button was tapped
@@ -326,6 +332,19 @@
       return catalogueRecordName(it).toLowerCase() === key;
     })[0] || null;
   }
+  // Catalogue lookup by Amazon SKU (one SKU per item name). The
+  // SKU is how Seller Central report rows find their item.
+  function itemSku(name) {
+    var rec = itemRecord(name);
+    return rec && rec.sku ? String(rec.sku) : "";
+  }
+  function itemBySku(sku) {
+    var key = String(sku == null ? "" : sku).trim().toLowerCase();
+    if (!key) return null;
+    return (db().items || []).filter(function (it) {
+      return it && it.sku && String(it.sku).trim().toLowerCase() === key;
+    })[0] || null;
+  }
   function itemImage(name) {
     var rec = itemRecord(name);
     return rec && rec.image ? rec.image : "";
@@ -525,7 +544,7 @@
   function bindShell() {
     document.querySelectorAll("[data-nav]").forEach(function (b) {
       b.addEventListener("click", function () {
-        state.view = b.getAttribute("data-nav"); state.reqPanel = null; state.duePanel = null; state.flowOpenId = null; state.courierPanel = null; render();
+        state.view = b.getAttribute("data-nav"); state.reqPanel = null; state.duePanel = null; state.flowOpenId = null; state.courierPanel = null; state.amzDispatch = null; render();
         window.scrollTo(0, 0);
       });
     });
@@ -546,6 +565,7 @@
       case "dues": return duesView();
       case "boxes": return boxesView();
       case "stock": return stockView();
+      case "amzimport": return amzImportView();
       case "orders": return ordersView();
       case "settings": return settingsView();
       default: return homeView();
@@ -556,7 +576,7 @@
       home: bindHome, store: bindStoreDetail, funds: bindFunds, add: bindPurchaseForm,
       purchases: bindPurchases, transfer: bindTransfer, approvals: bindApprovals,
       requests: bindRequests, dues: bindDues, boxes: bindBoxes, stock: bindStock,
-      orders: bindOrders, settings: bindSettings
+      orders: bindOrders, settings: bindSettings, amzimport: bindAmzImport
     }[state.view];
     if (fn) fn();
   }
@@ -643,13 +663,38 @@
       return o.status === "Pending" && canSeeOrder(o) && daysOld(o.date) > 2;
     }).length;
     if (oldOrders > 0) rows.push({ icon: "🛒", view: "orders", text: "<b>" + oldOrders + "</b> order" + (oldOrders === 1 ? "" : "s") + " pending for over 2 days" });
+    // Amazon stage: items running out AT AMAZON need a fresh
+    // order long before the godown notices. Out of stock (and
+    // nothing inbound) is flagged first, then the lowest Left.
+    var amzCands = [];
+    d.stores.filter(function (s) { return canSeeStore(s.id); }).forEach(function (s) {
+      amzStockDetail(s.id).forEach(function (r) {
+        if (r.received <= 0 || r.left > 2) return;
+        amzCands.push({ store: s, r: r, out: r.left <= 0 && r.inbound <= 0 });
+      });
+    });
+    amzCands.sort(function (a, b) {
+      if (a.out !== b.out) return a.out ? -1 : 1;
+      return a.r.left - b.r.left;
+    });
+    amzCands.slice(0, 4).forEach(function (c) {
+      rows.push({ icon: "🛒", view: "stock", amzStore: c.store.id,
+        text: c.out
+          ? "<b>" + esc(c.r.name) + "</b> Amazon par <b>KHATAM</b> — 0 bacha, inbound bhi 0 (" + esc(c.store.name) + ") — new order karein"
+          : "<b>" + esc(c.r.name) + "</b> Amazon me sirf <b>" + formatQty(c.r.left) + "</b> bacha (" + esc(c.store.name) + ") — new order karein" });
+    });
+    if (amzCands.length > 4) {
+      rows.push({ icon: "🛒", view: "stock", amzStore: amzCands[4].store.id,
+        text: "<b>" + (amzCands.length - 4) + "</b> aur items Amazon me kam hain — Amazon stock dekhein" });
+    }
 
     var html = '<div class="card remind-card"><h3>🔔 Reminders / Tawajjo</h3>';
     if (!rows.length) {
       html += '<div class="remind-ok">✅ Sab theek hai — nothing needs attention.</div>';
     } else {
       html += rows.map(function (r) {
-        return '<button type="button" class="remind-row" data-goto="' + r.view + '">' +
+        return '<button type="button" class="remind-row" data-goto="' + r.view + '"' +
+          (r.amzStore ? ' data-amzstore="' + r.amzStore + '"' : "") + ">" +
           '<span class="ric">' + r.icon + '</span><span>' + r.text + '</span><span class="rgo">→</span></button>';
       }).join("");
     }
@@ -708,7 +753,11 @@
     document.querySelectorAll("[data-goto]").forEach(function (b) {
       b.addEventListener("click", function () {
         state.view = b.getAttribute("data-goto"); state.reqPanel = null; state.duePanel = null;
-        state.flowOpenId = null; state.courierPanel = null; render(); window.scrollTo(0, 0);
+        state.flowOpenId = null; state.courierPanel = null;
+        var amzStore = b.getAttribute("data-amzstore");
+        if (amzStore) { state.stockStoreId = amzStore; state.stockLoc = "amazon"; }
+        else if (state.view === "stock") state.stockLoc = "godown";
+        render(); window.scrollTo(0, 0);
       });
     });
   }
@@ -1700,6 +1749,7 @@
       '<span class="lr-amt">' + st.count + (st.count === 1 ? " box" : " boxes") + "</span></div>" +
       '<div class="lr-sub">' + esc(fmtDate(f.date)) + " · " + esc(stores) +
       "\n" + esc(fmtKg(st.weight)) + " kg total · " + st.items + " items" +
+      (f.amazonSentAt ? "\n🚀 Sent to Amazon · " + esc(fmtDate(f.amazonSentAt)) : "") +
       (canSeeCourier() ? "\n🚚 Courier " + (flowCourier(f) > 0 ? esc(fmtR(flowCourier(f))) : "—") : "") +
       "\nBy " + esc(f.createdBy || "") + "</div>" +
       '<div class="small mut" style="margin-top:6px">Tap to see the boxes inside →</div></div>';
@@ -1775,6 +1825,31 @@
     return html + "</div>";
   }
 
+  // "🚀 Sent to Amazon" section of a completed flow's detail.
+  // Dispatching is what moves the flow's box items into Amazon
+  // stock (see amzReceived in data.js). Owner + stock only; once
+  // sent, the section just shows the dispatch date.
+  function amzDispatchHtml(f) {
+    if (f.amazonSentAt) {
+      return '<div class="card"><h3>🚀 Amazon</h3>' +
+        '<div class="kv"><span class="mut">Status</span><b>🚀 Sent to Amazon</b></div>' +
+        '<div class="kv"><span class="mut">Date</span><b>' + esc(fmtDate(f.amazonSentAt)) + "</b></div>" +
+        '<p class="small mut" style="margin:6px 0 0">The boxes in this waybill now count as stock at Amazon for their stores.</p></div>';
+    }
+    if (!canFlow()) return "";
+    var html = '<div class="card"><h3>🚀 Amazon</h3>' +
+      '<p class="small mut" style="margin:2px 0 4px">Has this waybill gone to Amazon (FBA)? Mark it sent — its items then count as received at Amazon.</p>';
+    if (state.amzDispatch === f.id) {
+      html += '<label class="flabel">Sent Date</label>' +
+        '<input class="finput" id="amzSentDate" type="date" value="' + todayStr() + '">' +
+        '<div class="btn-row"><button class="btn" id="amzSentGo">🚀 Confirm — Sent to Amazon</button>' +
+        '<button class="btn secondary" id="amzSentCancel">Cancel</button></div>';
+    } else {
+      html += '<div class="btn-row"><button class="btn secondary" id="amzSentBtn">🚀 Sent to Amazon</button></div>';
+    }
+    return html + "</div>";
+  }
+
   function flowDetailView(f) {
     var boxes = flowBoxes(f.id);
     var st = flowStats(boxes);
@@ -1786,7 +1861,8 @@
       '<button class="btn secondary small" id="flBack">← Back to Boxes</button>' +
       '<div class="card" style="margin-top:12px"><h3>🚚 ' + esc(flowLabel(f)) + "</h3>" +
       '<div class="pcard-meta"><span class="badge approved">Waybill</span>' +
-      '<span class="badge grey">' + esc(fmtDate(f.date)) + "</span></div>" +
+      '<span class="badge grey">' + esc(fmtDate(f.date)) + "</span>" +
+      (f.amazonSentAt ? '<span class="badge purple">🚀 Sent to Amazon · ' + esc(fmtDate(f.amazonSentAt)) + "</span>" : "") + "</div>" +
       '<div class="pgrid">' +
       cell("Stores", esc(stores)) +
       cell("Boxes", String(st.count)) +
@@ -1796,6 +1872,7 @@
       cell("Date", esc(fmtDate(f.date))) +
       "</div></div>" +
       courierSectionHtml(f) +
+      amzDispatchHtml(f) +
       '<div class="section-title">Boxes in this Flow</div>';
     if (!boxes.length) html += '<div class="empty"><span class="big">🧰</span>No boxes in this flow.</div>';
     html += boxes.map(boxCardHtml).join("");
@@ -2046,7 +2123,7 @@
     if (state.flowOpenId) {
       var back = $("#flBack");
       if (back) back.addEventListener("click", function () {
-        state.flowOpenId = null; state.courierPanel = null; render(); window.scrollTo(0, 0);
+        state.flowOpenId = null; state.courierPanel = null; state.amzDispatch = null; render(); window.scrollTo(0, 0);
       });
       var crEdit = $("#crEdit");
       if (crEdit) crEdit.addEventListener("click", function () {
@@ -2071,6 +2148,24 @@
         D.update("flows", state.flowOpenId, patch).then(function () {
           state.courierPanel = null;
           toast("Courier saved ✔ — " + fmtR(amt));
+          render();
+        });
+      });
+      var amzBtn = $("#amzSentBtn");
+      if (amzBtn) amzBtn.addEventListener("click", function () {
+        state.amzDispatch = state.flowOpenId; render();
+      });
+      var amzCancel = $("#amzSentCancel");
+      if (amzCancel) amzCancel.addEventListener("click", function () {
+        state.amzDispatch = null; render();
+      });
+      var amzGo = $("#amzSentGo");
+      if (amzGo) amzGo.addEventListener("click", function () {
+        var fid = state.flowOpenId;
+        var date = ($("#amzSentDate") && $("#amzSentDate").value) || todayStr();
+        D.update("flows", fid, { amazonSentAt: date }).then(function () {
+          state.amzDispatch = null;
+          toast("🚀 Waybill marked sent to Amazon ✔");
           render();
         });
       });
@@ -2271,13 +2366,105 @@
     }
     return html + "</div>";
   }
+  function stockAmzHtml(sid) {
+    var rows = amzStockDetail(sid);
+    var withStock = rows.filter(function (r) { return r.received > 0 || r.sold > 0 || r.left !== 0; });
+    var html = '<div class="card"><h3>🛒 Amazon Stock — ' + esc(storeName(sid)) + "</h3>" +
+      '<p class="small mut">Waybills marked “🚀 Sent to Amazon” land here. Left = Received − Sold. ' +
+      'Import the Seller Central report (📥 button above) or record Amazon sales by hand — dono ka hisaab yahin milta hai.</p>';
+    if (!withStock.length) {
+      return html + '<div class="empty"><span class="big">🛒</span>No stock at Amazon yet.<br>Open a waybill in Boxes and tap “🚀 Sent to Amazon”.</div></div>';
+    }
+    var totReceived = 0, totLeft = 0;
+    var body = withStock.map(function (r) {
+      totReceived += r.received; totLeft += r.left;
+      var thumb = itemThumbHtml(r.name);
+      var open = state.amzOpen === r.name;
+      var days = r.daysLeft == null ? "—" : (r.left <= 0 ? "0 — khatam" : "≈ " + Math.floor(r.daysLeft));
+      var out = "<tr><td>" + (thumb ? '<span class="stock-item">' + thumb + "<span>" + esc(r.name) + "</span></span>" : esc(r.name)) +
+        '<div class="cell-sub">' + (r.sku ? "SKU " + esc(r.sku) + " · " : "") +
+        '<button class="link-btn" data-amzopen="' + esc(r.name) + '" type="button">' + (open ? "▲ Hide" : "📅 Detail") + "</button>" +
+        (canRecordSale(sid) ? ' · <button class="link-btn" data-amzsaleopen="' + esc(r.name) + '" type="button">✍️ Amazon Sale</button>' : "") + "</div></td>" +
+        "<td>" + formatQty(r.received) + "</td>" +
+        "<td>" + formatQty(r.sold) + (r.soldReport > 0 ? '<div class="cell-sub">report ' + formatQty(r.soldReport) + "</div>" : "") + "</td>" +
+        '<td class="' + (r.left < 0 ? "left-neg" : "") + '">' + formatQty(r.left) + "</td>" +
+        "<td>" + formatQty(r.reserved) + "</td><td>" + formatQty(r.inbound) + "</td>" +
+        "<td>" + formatQty(r.sold30) + "</td><td>" + days + "</td></tr>";
+      if (open) out += '<tr class="sk-detail-row"><td colspan="8">' + amzDetailRowHtml(r, sid) + "</td></tr>";
+      return out;
+    }).join("");
+    html += '<div class="stock-wrap"><table class="stock"><tr><th>Item</th><th>Received</th><th>Sold</th><th>Left</th><th>Reserved</th><th>Inbound</th><th>Sold 30d</th><th>Days Left</th></tr>' +
+      body + "</table></div>" +
+      '<div class="sk-totals"><span>Total Received: <b>' + formatQty(totReceived) + '</b></span>' +
+      '<span>Total Left at Amazon: <b>' + formatQty(totLeft) + "</b></span></div>";
+    var low = withStock.filter(function (r) { return r.received > 0 && r.left <= 2; });
+    if (low.length) {
+      html += '<div class="warn">🛒 <b>Amazon par kam stock:</b> ' +
+        low.map(function (r) { return esc(r.name) + " (" + formatQty(r.left) + " bacha)"; }).join(", ") +
+        " — new order karein.</div>";
+    }
+    return html + "</div>";
+  }
+  function amzDetailRowHtml(r, sid) {
+    var html = '<div class="sk-detail">' +
+      '<div class="sk-sub">📦 Amazon Report (Snapshot)</div>';
+    if (r.lastSnapshotDate) {
+      html += '<div class="mv-row"><span>Last report: Left ' + formatQty(r.lastLeft) + " · Reserved " + formatQty(r.reserved) +
+        " · Inbound " + formatQty(r.inbound) + '</span><span class="mv-note">' + esc(fmtDate(r.lastSnapshotDate)) + "</span></div>";
+    } else {
+      html += '<p class="small mut" style="margin:4px 0 0">No Amazon report imported for this item yet — Left is dispatches minus hand-recorded sales.</p>';
+    }
+    html += '<div class="sk-sub">✍️ Hand-Recorded Amazon Sales</div>';
+    if (!r.sales.length) {
+      html += '<p class="small mut" style="margin:4px 0 0">No hand-recorded sales yet.</p>';
+    } else {
+      html += r.sales.map(function (s) {
+        var btn = "";
+        if (isOwner()) {
+          btn = state.amzSaleDelConfirm === s.id
+            ? '<button class="btn red small" data-amzsaledel2="' + s.id + '" type="button">⚠ Tap again to delete</button>'
+            : '<button class="btn secondary small" data-amzsaledel="' + s.id + '" type="button">Delete</button>';
+        } else {
+          btn = '<button class="btn secondary small" data-amzsalereqdel="' + s.id + '" type="button">Request Delete</button>';
+        }
+        return '<div class="mv-row"><span>✍️ Sold × ' + esc(formatQty(s.qty)) + " · " + esc(fmtDate(s.date)) +
+          '</span><span class="mv-note">by ' + esc(emailShort(s.by)) + "</span>" + btn + "</div>";
+      }).join("");
+    }
+    if (canRecordSale(sid)) {
+      if (state.amzSalePanel === r.name) {
+        html += '<div class="sk-sub">✍️ Record an Amazon Sale</div>' +
+          '<div class="sale-form"><input class="finput" id="amzSaleQty" type="number" min="0" step="any" placeholder="Qty sold on Amazon">' +
+          '<input class="finput" id="amzSaleDate" type="date" value="' + todayStr() + '">' +
+          '<button class="btn green small" id="amzSaleSave" type="button">Save Sale</button>' +
+          '<button class="btn secondary small" id="amzSaleCancel" type="button">Cancel</button></div>' +
+          '<div id="amzSaleErr"></div>';
+      } else {
+        html += '<div class="btn-row" style="margin-top:10px"><button class="btn green small" data-amzsaleopen="' + esc(r.name) + '" type="button">✍️ Amazon Sale</button></div>';
+      }
+    }
+    return html + "</div>";
+  }
+  function stockLocHeadHtml(sid, visible) {
+    return '<div class="mb">' + storePickHtml("skStore", visible, sid) + "</div>" +
+      '<div class="toggle mb" id="skLoc">' +
+      '<button data-loc="godown" class="' + (state.stockLoc !== "amazon" ? "on" : "") + '">🏠 Godown</button>' +
+      '<button data-loc="amazon" class="' + (state.stockLoc === "amazon" ? "on" : "") + '">🛒 Amazon</button></div>' +
+      (canFlow()
+        ? '<div class="btn-row" style="margin:0 0 12px"><button class="btn secondary small" id="amzImportBtn" type="button">📥 Amazon Report — Import</button>' +
+          '<input type="file" id="amzFile" accept=".txt,.csv,.tsv,text/plain,text/csv" style="display:none"></div>'
+        : "");
+  }
   function stockView() {
     var d = db();
     var sid = state.stockStoreId || (isOwner() || isStock() ? d.stores[0].id : myStoreId());
     var visible = d.stores.filter(function (s) { return canSeeStore(s.id); });
+    if (state.stockLoc === "amazon") {
+      return '<div class="view">' + stockLocHeadHtml(sid, visible) + stockAmzHtml(sid) + "</div>";
+    }
     var rg = stockRange();
     var rows = stockDetail(sid);
-    var html = '<div class="view"><div class="mb">' + storePickHtml("skStore", visible, sid) + "</div>" +
+    var html = '<div class="view">' + stockLocHeadHtml(sid, visible) +
       '<div class="card"><h3>📦 Stock — ' + esc(storeName(sid)) + "</h3>" +
       '<div class="sk-filter"><label>From<input class="finput" id="skFrom" type="date" value="' + esc(rg.from) + '"></label>' +
       '<label>To<input class="finput" id="skTo" type="date" value="' + esc(rg.to) + '"></label>' +
@@ -2328,10 +2515,99 @@
       render();
     });
   }
+  function bindAmzStock() {
+    if (state.stockLoc !== "amazon") return;
+    var sid = currentStockStoreId();
+    document.querySelectorAll("[data-amzopen]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var name = b.getAttribute("data-amzopen");
+        state.amzOpen = state.amzOpen === name ? null : name;
+        render();
+      });
+    });
+    document.querySelectorAll("[data-amzsaleopen]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        state.amzOpen = b.getAttribute("data-amzsaleopen");
+        state.amzSalePanel = b.getAttribute("data-amzsaleopen");
+        render();
+      });
+    });
+    var save = $("#amzSaleSave");
+    if (save) save.addEventListener("click", function () {
+      var qty = parseFloat($("#amzSaleQty").value);
+      var date = $("#amzSaleDate").value || todayStr();
+      var name = state.amzSalePanel;
+      if (!name) return;
+      if (!isFinite(qty) || qty <= 0) { $("#amzSaleErr").innerHTML = '<div class="err">Enter the quantity sold on Amazon.</div>'; return; }
+      D.add("amzSales", { storeId: sid, itemName: name, qty: qty, date: date, by: state.user.email })
+        .then(function () {
+          state.amzSalePanel = null;
+          toast("Amazon sale recorded ✔");
+          render();
+        });
+    });
+    var cancel = $("#amzSaleCancel");
+    if (cancel) cancel.addEventListener("click", function () { state.amzSalePanel = null; render(); });
+    document.querySelectorAll("[data-amzsaledel]").forEach(function (b) {
+      b.addEventListener("click", function () { state.amzSaleDelConfirm = b.getAttribute("data-amzsaledel"); render(); });
+    });
+    document.querySelectorAll("[data-amzsaledel2]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        D.remove("amzSales", b.getAttribute("data-amzsaledel2")).then(function () {
+          state.amzSaleDelConfirm = null; toast("Amazon sale deleted"); render();
+        });
+      });
+    });
+    document.querySelectorAll("[data-amzsalereqdel]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var s = (db().amzSales || []).filter(function (x) { return x.id === b.getAttribute("data-amzsalereqdel"); })[0];
+        if (!s) return;
+        D.add("requests", {
+          type: "Delete Record", target: "Amazon Sale", targetId: s.id, storeId: s.storeId,
+          requestedBy: state.user.email,
+          details: "Delete Amazon sale: " + s.itemName + " × " + formatQty(s.qty) + " on " + fmtDate(s.date) + " (" + storeName(s.storeId) + ")",
+          payload: { coll: "amzSales", recordId: s.id, label: "Amazon sale " + s.itemName + " × " + formatQty(s.qty) },
+          status: "Pending", decidedBy: ""
+        }).then(function () { toast("Delete request sent to owner ✔"); render(); });
+      });
+    });
+  }
   function bindStock() {
     bindStorePicker("skStore", function (v) {
-      state.stockStoreId = v; state.stockOpen = null; state.salePanel = null; state.saleWarn = null; render();
+      state.stockStoreId = v; state.stockOpen = null; state.salePanel = null; state.saleWarn = null;
+      state.amzOpen = null; state.amzSalePanel = null; render();
     });
+    document.querySelectorAll("#skLoc [data-loc]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        state.stockLoc = b.getAttribute("data-loc");
+        state.stockOpen = null; state.salePanel = null; state.saleWarn = null;
+        state.amzOpen = null; state.amzSalePanel = null;
+        render();
+      });
+    });
+    var impBtn = $("#amzImportBtn"), impFile = $("#amzFile");
+    if (impBtn && impFile) {
+      impBtn.addEventListener("click", function () { impFile.click(); });
+      impFile.addEventListener("change", function () {
+        var file = impFile.files && impFile.files[0];
+        if (!file) return;
+        var reader = new FileReader();
+        reader.onerror = function () { toast("That file could not be read."); };
+        reader.onload = function () {
+          var parsed = parseAmzReport(String(reader.result || ""));
+          if (parsed.error || !parsed.rows.length) {
+            toast(parsed.error || "No product rows found in that file.");
+            return;
+          }
+          state.amzImport = { fileName: file.name, rows: parsed.rows };
+          state.view = "amzimport";
+          render(); window.scrollTo(0, 0);
+        };
+        reader.readAsText(file);
+        impFile.value = "";
+      });
+    }
+    bindAmzStock();
     var from = $("#skFrom"), to = $("#skTo");
     if (from) from.addEventListener("change", function () { state.stockFrom = from.value; render(); });
     if (to) to.addEventListener("change", function () { state.stockTo = to.value; render(); });
@@ -2399,6 +2675,383 @@
           payload: { coll: "sales", recordId: s.id, label: "Sale " + s.itemName + " × " + formatQty(s.qty) },
           status: "Pending", decidedBy: ""
         }).then(function () { toast("Delete request sent to owner ✔"); render(); });
+      });
+    });
+  }
+
+  /* ---------------- amazon stock ----------------
+     Stock's second stage. A completed flow marked "🚀 Sent to
+     Amazon" moves its box items into Amazon stock for each
+     box's store: Received (from dispatched flows) − hand-recorded
+     Amazon sales (amzSales) − report-derived sales (amzStock)
+     = LEFT AT AMAZON. Seller Central's "Manage FBA Inventory"
+     report is imported to learn what actually sold there: each
+     snapshot row is reconciled by GOData.amzReconcile, which
+     turns "Amazon says only N are left" into "M more sold". */
+  function dateDaysAgo(n) {
+    var d = new Date();
+    d.setDate(d.getDate() - n);
+    return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  }
+  function amzStockDetail(storeId) {
+    var d = db();
+    var receivedMap = D.amzReceived(d, storeId);
+    var recMap = {};
+    (d.amzStock || []).forEach(function (r) {
+      if (r.storeId === storeId) recMap[cleanName(r.itemName).toLowerCase()] = r;
+    });
+    var manualMap = {}, salesMap = {}, display = {};
+    Object.keys(receivedMap).forEach(function (n) { display[n.toLowerCase()] = n; });
+    (d.amzSales || []).forEach(function (s) {
+      if (s.storeId !== storeId) return;
+      var k = cleanName(s.itemName).toLowerCase();
+      manualMap[k] = (manualMap[k] || 0) + (+s.qty || 0);
+      (salesMap[k] = salesMap[k] || []).push(s);
+      if (!display[k]) display[k] = s.itemName;
+    });
+    Object.keys(recMap).forEach(function (k) { if (!display[k]) display[k] = recMap[k].itemName; });
+    var cutoff = dateDaysAgo(29); // sold in the last 30 days, today included
+    return Object.keys(display).sort().map(function (k) {
+      var rec = recMap[k] || {};
+      var received = receivedMap[display[k]] || 0;
+      var soldManual = manualMap[k] || 0;
+      var soldReport = +rec.soldReport || 0;
+      var sold30 = 0;
+      (salesMap[k] || []).forEach(function (s) {
+        if (String(s.date || "").slice(0, 10) >= cutoff) sold30 += +s.qty || 0;
+      });
+      (rec.soldDeltas || []).forEach(function (dl) {
+        if (String(dl.date || "").slice(0, 10) >= cutoff) sold30 += +dl.qty || 0;
+      });
+      var left = received - soldManual - soldReport;
+      var sales = (salesMap[k] || []).slice().sort(function (a, b) {
+        return String(b.date).localeCompare(String(a.date)) || String(b.createdAt || "").localeCompare(String(a.createdAt || ""));
+      });
+      return {
+        name: display[k], sku: itemSku(display[k]) || rec.sku || "",
+        received: received, soldManual: soldManual, soldReport: soldReport,
+        sold: soldManual + soldReport, left: left,
+        reserved: +rec.reserved || 0, inbound: +rec.inbound || 0,
+        lastLeft: rec.lastLeft != null ? +rec.lastLeft : null,
+        lastSnapshotDate: rec.lastSnapshotDate || "",
+        sold30: sold30,
+        daysLeft: sold30 > 0 ? left / (sold30 / 30) : null,
+        sales: sales
+      };
+    });
+  }
+
+  /* -------- Seller Central report parsing --------
+     The "Manage FBA Inventory" download is tab-delimited (a
+     .txt); the same data as CSV is tolerated too. Columns are
+     found by header NAME (case-insensitive), never by position,
+     because Amazon shuffles/adds columns between versions. */
+  function splitCsvLine(line) {
+    var out = [], cur = "", inQ = false;
+    for (var i = 0; i < line.length; i++) {
+      var ch = line.charAt(i);
+      if (inQ) {
+        if (ch === '"') {
+          if (line.charAt(i + 1) === '"') { cur += '"'; i++; }
+          else inQ = false;
+        } else cur += ch;
+      } else if (ch === '"') inQ = true;
+      else if (ch === ",") { out.push(cur); cur = ""; }
+      else cur += ch;
+    }
+    out.push(cur);
+    return out.map(function (c) { return c.trim(); });
+  }
+  function parseAmzReport(text) {
+    var raw = String(text == null ? "" : text).replace(/^﻿/, "");
+    var lines = raw.split(/\r\n|\r|\n/).filter(function (l) { return l.trim() !== ""; });
+    if (lines.length < 2) return { rows: [], error: "That file has no data rows in it." };
+    var isTsv = lines[0].indexOf("\t") >= 0;
+    function cells(line) {
+      if (isTsv) return line.split("\t").map(function (c) { return c.replace(/^"|"$/g, "").trim(); });
+      return splitCsvLine(line);
+    }
+    var headers = cells(lines[0]).map(function (h) { return h.trim().toLowerCase(); });
+    function col() {
+      for (var i = 0; i < arguments.length; i++) {
+        var ix = headers.indexOf(arguments[i]);
+        if (ix >= 0) return ix;
+      }
+      return -1;
+    }
+    var iSku = col("sku", "seller-sku", "seller sku");
+    var iName = col("product-name", "product name", "title");
+    var iLeft = col("afn-fulfillable-quantity", "fulfillable-quantity", "afn-fulfillable-qty");
+    var iRes = col("afn-reserved-quantity", "reserved-quantity");
+    var iWork = col("inbound-working"), iShip = col("inbound-shipped"), iRecv = col("inbound-receiving");
+    if (iSku < 0 || iLeft < 0) {
+      return { rows: [], error: "Could not find the sku / afn-fulfillable-quantity columns — is this the Manage FBA Inventory report?" };
+    }
+    function num(v) {
+      var n = parseFloat(String(v == null ? "" : v).replace(/,/g, ""));
+      return isFinite(n) ? n : 0;
+    }
+    function get(c, ix) { return ix >= 0 && ix < c.length ? c[ix] : ""; }
+    var rows = [];
+    for (var li = 1; li < lines.length; li++) {
+      var c = cells(lines[li]);
+      var sku = String(get(c, iSku) || "").trim();
+      if (!sku) continue;
+      rows.push({
+        sku: sku, productName: String(get(c, iName) || "").trim(),
+        left: num(get(c, iLeft)), reserved: num(get(c, iRes)),
+        inbound: num(get(c, iWork)) + num(get(c, iShip)) + num(get(c, iRecv))
+      });
+    }
+    if (!rows.length) return { rows: [], error: "No product rows found in that file." };
+    return { rows: rows };
+  }
+  function skuPrefix(sku) {
+    var s = String(sku || "");
+    var ix = s.indexOf("-");
+    return ix > 0 ? s.slice(0, ix) : s;
+  }
+  function amzPrefixMap() {
+    var s = db().settings || {};
+    return (s.amzPrefixes && typeof s.amzPrefixes === "object") ? s.amzPrefixes : {};
+  }
+  /* Works out, BEFORE anything is saved: which rows match a
+     catalogue item (by SKU), which SKU prefixes still need a
+     store, the per-store picture, and any item whose Amazon
+     Left is about to drop a lot (≥ 5 units vs the app's current
+     figure) — the drops are the sales Amazon knows about and
+     the app doesn't, so they are worth a second look. */
+  function analyzeAmzImport(rows, prefixOverride) {
+    // prefixOverride carries the assignments made in the preview
+    // (not saved yet) so per-store figures and drop warnings
+    // appear as soon as a prefix is picked.
+    var map = Object.assign({}, amzPrefixMap(), prefixOverride || {});
+    var matched = [], unmatched = [], unknownPrefixes = [], perStore = {}, drops = [];
+    var detailCache = {};
+    function detailFor(sid) {
+      if (!detailCache[sid]) {
+        detailCache[sid] = {};
+        amzStockDetail(sid).forEach(function (r) { detailCache[sid][r.name.toLowerCase()] = r; });
+      }
+      return detailCache[sid];
+    }
+    (rows || []).forEach(function (row) {
+      var prefix = skuPrefix(row.sku);
+      var storeId = map[prefix] || null;
+      if (!storeId && unknownPrefixes.indexOf(prefix) < 0) unknownPrefixes.push(prefix);
+      var item = itemBySku(row.sku);
+      if (item) {
+        var itemName = catalogueRecordName(item);
+        matched.push({ row: row, itemName: itemName, storeId: storeId, prefix: prefix });
+        if (storeId) {
+          perStore[storeId] = perStore[storeId] || { rows: 0, left: 0 };
+          perStore[storeId].rows++;
+          perStore[storeId].left += row.left;
+          var cur = detailFor(storeId)[itemName.toLowerCase()];
+          if (cur) {
+            var drop = cur.left - row.left;
+            if (drop >= 5) drops.push({ itemName: itemName, storeId: storeId, from: cur.left, to: row.left, drop: drop });
+          }
+        }
+      } else {
+        unmatched.push({ row: row, storeId: storeId, prefix: prefix });
+      }
+    });
+    return { total: (rows || []).length, matched: matched, unmatched: unmatched,
+      unknownPrefixes: unknownPrefixes, perStore: perStore, drops: drops };
+  }
+  /* Applies a previewed import. choices:
+       { prefixStores: {PREFIX: storeId},
+         items: {SKU: {action: "existing", itemName} | {action: "new"} | {action: "skip"}} }
+     Rows whose prefix has no store, and unmatched SKUs left on
+     "skip", are skipped. Everything else is reconciled into
+     amzStock, one amzSnapshots record is saved per store, new
+     prefix→store assignments are remembered in settings, and
+     SKU assignments are written onto the catalogue items. */
+  function applyAmzImport(rows, choices) {
+    choices = choices || {};
+    var prefixMap = Object.assign({}, amzPrefixMap(), choices.prefixStores || {});
+    var itemChoices = choices.items || {};
+    var importDate = todayStr();
+    var applied = 0, skipped = 0, created = 0;
+    var snapRows = {};
+    var chain = Promise.resolve();
+    (rows || []).forEach(function (row) {
+      chain = chain.then(function () {
+        var storeId = prefixMap[skuPrefix(row.sku)] || null;
+        if (!storeId) { skipped++; return null; }
+        var item = itemBySku(row.sku);
+        var itemName = item ? catalogueRecordName(item) : null;
+        var pre = Promise.resolve();
+        if (!itemName) {
+          var ch = itemChoices[row.sku];
+          if (!ch || ch.action === "existing") {
+            var target = ch && ch.itemName ? itemRecord(ch.itemName) : null;
+            if (!target) { skipped++; return null; }
+            itemName = catalogueRecordName(target);
+            pre = D.update("items", target.id, { sku: row.sku });
+          } else if (ch.action === "new") {
+            itemName = cleanName(row.productName) || row.sku;
+            created++;
+            pre = D.add("items", { name: itemName, sku: row.sku, image: "", addedBy: state.user ? state.user.email : "" });
+          } else { skipped++; return null; }
+        }
+        return pre.then(function () {
+          var det = amzStockDetail(storeId).filter(function (r) {
+            return r.name.toLowerCase() === itemName.toLowerCase();
+          })[0];
+          var existing = (db().amzStock || []).filter(function (r) {
+            return r.storeId === storeId && cleanName(r.itemName).toLowerCase() === itemName.toLowerCase();
+          })[0];
+          var res = D.amzReconcile(existing ? existing.soldReport : 0,
+            det ? det.received : 0, det ? det.soldManual : 0, row.left);
+          var deltas = existing && existing.soldDeltas ? existing.soldDeltas.slice() : [];
+          if (res.delta > 0) deltas.push({ date: importDate, qty: res.delta });
+          var patch = { sku: row.sku, soldReport: res.soldReport, reserved: row.reserved,
+            inbound: row.inbound, lastLeft: row.left, lastSnapshotDate: importDate, soldDeltas: deltas };
+          applied++;
+          (snapRows[storeId] = snapRows[storeId] || []).push({
+            sku: row.sku, itemName: itemName, left: row.left, reserved: row.reserved, inbound: row.inbound
+          });
+          if (existing) return D.update("amzStock", existing.id, patch);
+          return D.add("amzStock", Object.assign({ storeId: storeId, itemName: itemName }, patch));
+        });
+      });
+    });
+    return chain.then(function () {
+      var jobs = [];
+      if (choices.prefixStores && Object.keys(choices.prefixStores).length) {
+        jobs.push(D.saveSettings({ amzPrefixes: prefixMap }));
+      }
+      Object.keys(snapRows).forEach(function (sid) {
+        jobs.push(D.add("amzSnapshots", {
+          storeId: sid, date: importDate, by: state.user ? state.user.email : "", rows: snapRows[sid]
+        }));
+      });
+      return Promise.all(jobs);
+    }).then(function () {
+      return { applied: applied, skipped: skipped, created: created };
+    });
+  }
+  function prefixKey(prefix) { return String(prefix || "").replace(/[^A-Za-z0-9]/g, "_"); }
+  function amzImportView() {
+    if (!state.amzImport) return '<div class="view"><div class="empty">No report loaded.</div></div>';
+    var rows = state.amzImport.rows;
+    var an = analyzeAmzImport(rows, state.amzImport.prefixChoices || {});
+    var d = db();
+    var html = '<div class="view">' +
+      '<button class="btn secondary small" id="amzImpBack">← Back to Stock</button>' +
+      '<div class="card" style="margin-top:12px"><h3>📥 Amazon Report — Preview</h3>' +
+      '<p class="small mut">File: ' + esc(state.amzImport.fileName || "report") + " · " + an.total +
+      " product rows. <b>Nothing is saved until you tap Apply Import.</b></p>" +
+      '<div class="pgrid">' +
+      '<div class="pcell"><span class="plabel">Matched Items</span><span class="pval">' + an.matched.length + "</span></div>" +
+      '<div class="pcell"><span class="plabel">New / Unmatched SKUs</span><span class="pval">' + an.unmatched.length + "</span></div>" +
+      '<div class="pcell"><span class="plabel">Stores in Report</span><span class="pval">' +
+      (Object.keys(an.perStore).length
+        ? Object.keys(an.perStore).map(function (sid) { return esc(storeName(sid)); }).join(", ")
+        : "—") + "</span></div>" +
+      "</div></div>";
+    if (an.unknownPrefixes.length) {
+      html += '<div class="card"><h3>🏪 Which store is each SKU prefix?</h3>' +
+        '<p class="small mut">These prefixes are new — assign each one to its store once and the app remembers it for every future import.</p>';
+      var savedChoices = state.amzImport.prefixChoices || {};
+      an.unknownPrefixes.forEach(function (p) {
+        html += '<label class="flabel">Prefix “' + esc(p) + '-…” belongs to</label>' +
+          storePickHtml("amzPre_" + prefixKey(p), d.stores, savedChoices[p] || d.stores[0].id);
+      });
+      html += "</div>";
+    }
+    if (an.drops.length) {
+      html += '<div class="warn">⚠️ <b>Amazon Left is about to drop a lot</b> — these items sold on Amazon since the last report:<br>' +
+        an.drops.map(function (dr) {
+          return esc(dr.itemName) + " (" + esc(storeName(dr.storeId)) + "): " + formatQty(dr.from) + " → " + formatQty(dr.to) +
+            " — " + formatQty(dr.drop) + " sold";
+        }).join("<br>") + "</div>";
+    }
+    Object.keys(an.perStore).forEach(function (sid) {
+      var ps = an.perStore[sid];
+      html += '<div class="list-row"><div class="lr-top"><span class="lr-title">' + esc(storeName(sid)) + '</span>' +
+        '<span class="lr-amt">' + ps.rows + " items · Left " + formatQty(ps.left) + "</span></div></div>";
+    });
+    if (an.matched.length) {
+      html += '<div class="section-title">Matched — will update</div>' + an.matched.map(function (m) {
+        return '<div class="list-row"><div class="lr-top"><span class="lr-title">' + esc(m.itemName) + '</span>' +
+          '<span class="lr-amt">Left ' + formatQty(m.row.left) + "</span></div>" +
+          '<div class="lr-sub">SKU ' + esc(m.row.sku) + " · " + (m.storeId ? esc(storeName(m.storeId)) : "store: assign the “" + esc(m.prefix) + "” prefix above") +
+          " · Reserved " + formatQty(m.row.reserved) + " · Inbound " + formatQty(m.row.inbound) + "</div></div>";
+      }).join("");
+    }
+    if (an.unmatched.length) {
+      var savedItemChoices = state.amzImport.itemChoices || {};
+      html += '<div class="section-title">Unmatched SKUs — aap batayein</div>' +
+        '<p class="small mut" style="margin:0 2px 8px">In SKUs ka item app ko nahi mila. Har ek ko kisi saved item se jod dein, naya item bana dein, ya skip kar dein (skip wali rows save nahi hongi).</p>' +
+        an.unmatched.map(function (m) {
+          var savedVal = savedItemChoices[m.row.sku] || "";
+          var itemOpts = (d.items || []).map(function (it) {
+            var v = "item:" + catalogueRecordName(it);
+            return '<option value="' + esc(v) + '"' + (savedVal === v ? " selected" : "") + ">Assign to: " + esc(catalogueRecordName(it)) + "</option>";
+          }).join("");
+          return '<div class="list-row"><div class="lr-top"><span class="lr-title">' + esc(m.row.sku) + '</span>' +
+            '<span class="lr-amt">Left ' + formatQty(m.row.left) + "</span></div>" +
+            '<div class="lr-sub">' + esc(m.row.productName || "") + "</div>" +
+            '<label class="flabel">This SKU is</label>' +
+            '<select class="finput" data-amzchoice data-sku="' + esc(m.row.sku) + '">' +
+            '<option value=""' + (savedVal === "" ? " selected" : "") + ">⏭ Skip this row</option>" +
+            '<option value="new"' + (savedVal === "new" ? " selected" : "") + ">➕ Create new item (product name se)</option>" +
+            itemOpts + "</select></div>";
+        }).join("");
+    }
+    html += '<div id="amzImpErr"></div>' +
+      '<div class="btn-row"><button class="btn green" id="amzImpApply">✔ Apply Import</button>' +
+      '<button class="btn secondary" id="amzImpCancel">Cancel</button></div></div>';
+    return html;
+  }
+  function bindAmzImport() {
+    var back = $("#amzImpBack");
+    if (back) back.addEventListener("click", function () {
+      state.amzImport = null; state.view = "stock"; render(); window.scrollTo(0, 0);
+    });
+    var cancel = $("#amzImpCancel");
+    if (cancel) cancel.addEventListener("click", function () {
+      state.amzImport = null; state.view = "stock"; render(); window.scrollTo(0, 0);
+    });
+    if (!state.amzImport) return;
+    if (!state.amzImport.prefixChoices) state.amzImport.prefixChoices = {};
+    if (!state.amzImport.itemChoices) state.amzImport.itemChoices = {};
+    var an = analyzeAmzImport(state.amzImport.rows, state.amzImport.prefixChoices);
+    an.unknownPrefixes.forEach(function (p) {
+      bindStorePicker("amzPre_" + prefixKey(p), function (v) {
+        // Remember the assignment and re-render so the store
+        // summary + drop warnings for this prefix appear at once.
+        state.amzImport.prefixChoices[p] = v;
+        render();
+      });
+    });
+    document.querySelectorAll("[data-amzchoice]").forEach(function (sel) {
+      sel.addEventListener("change", function () {
+        state.amzImport.itemChoices[sel.getAttribute("data-sku")] = sel.value;
+      });
+    });
+    var apply = $("#amzImpApply");
+    if (apply) apply.addEventListener("click", function () {
+      var choices = { prefixStores: {}, items: {} };
+      an.unknownPrefixes.forEach(function (p) {
+        choices.prefixStores[p] = state.amzImport.prefixChoices[p] || pickVal("amzPre_" + prefixKey(p));
+      });
+      document.querySelectorAll("[data-amzchoice]").forEach(function (sel) {
+        var sku = sel.getAttribute("data-sku"), v = sel.value;
+        if (v === "new") choices.items[sku] = { action: "new" };
+        else if (v.indexOf("item:") === 0) choices.items[sku] = { action: "existing", itemName: v.slice(5) };
+        else choices.items[sku] = { action: "skip" };
+      });
+      applyAmzImport(state.amzImport.rows, choices).then(function (res) {
+        state.amzImport = null;
+        state.view = "stock"; state.stockLoc = "amazon";
+        toast("Amazon report applied ✔ — " + res.applied + " updated" +
+          (res.created ? ", " + res.created + " new items" : "") +
+          (res.skipped ? ", " + res.skipped + " skipped" : ""));
+        render(); window.scrollTo(0, 0);
       });
     });
   }
@@ -2723,6 +3376,16 @@
       '<input class="finput" id="supNewWa" inputmode="tel" placeholder="e.g. 0821234567">' +
       '<div id="supErr"></div><div class="btn-row"><button class="btn" id="supAdd">Add Supplier</button></div></div>' +
 
+      '<div class="card"><h3>🏷️ Items &amp; Amazon SKUs</h3>' +
+      '<p class="small mut">Har item ka Amazon SKU yahan save karein — Seller Central ki report isi SKU se item ko pehchanti hai. SKU report import ke waqt bhi save ho jata hai.</p>' +
+      (d.items || []).map(function (it) {
+        var nm = catalogueRecordName(it);
+        return '<div class="sup-row"><div class="sup-info"><span class="sup-name">' + esc(nm) + '</span>' +
+          '<span class="sup-num">' + (it.sku ? "SKU: " + esc(it.sku) + " ✔" : "⚠ SKU not saved") + "</span></div>" +
+          '<div class="sup-edit"><input class="finput" data-itemsku="' + it.id + '" placeholder="e.g. G.O-BATH-GLOV" value="' + esc(it.sku || "") + '">' +
+          '<button class="btn secondary small" data-itemskusave="' + it.id + '" type="button">Save</button></div></div>';
+      }).join("") + "</div>" +
+
       '<div class="card"><h3>📊 Data</h3>' +
       '<div class="btn-row"><button class="btn green" id="setExport">⬇ Download / Export (Excel or PDF)</button></div>' +
       (D.mode === "local" ? '<div class="btn-row"><button class="btn red" id="setReset">Reset Demo Data to Seed</button></div>' : "") +
@@ -2789,6 +3452,16 @@
       if (supplierRecord(name)) { $("#supErr").innerHTML = '<div class="err">That supplier already exists — just update its number above.</div>'; return; }
       D.add("suppliers", { name: name, whatsapp: num, addedBy: state.user.email })
         .then(function () { toast("Supplier added ✔"); render(); });
+    });
+    document.querySelectorAll("[data-itemskusave]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var id = b.getAttribute("data-itemskusave");
+        var inp = document.querySelector('[data-itemsku="' + id + '"]');
+        var sku = inp ? inp.value.trim() : "";
+        D.update("items", id, { sku: sku }).then(function () {
+          toast("Item SKU saved ✔"); render();
+        });
+      });
     });
     $("#setExport").addEventListener("click", openExportModal);
     var reset = $("#setReset");
@@ -3288,7 +3961,14 @@
     normWhatsApp: normWhatsApp,
     itemImage: itemImage,
     stockDetail: stockDetail,
-    supplierPurchases: supplierPurchases
+    supplierPurchases: supplierPurchases,
+    // Amazon stage: the import file-picker flow cannot run under
+    // jsdom, so the harness drives parse → preview → apply here.
+    amzStockDetail: amzStockDetail,
+    parseAmzReport: parseAmzReport,
+    analyzeAmzImport: analyzeAmzImport,
+    applyAmzImport: applyAmzImport,
+    itemSku: itemSku
   };
 
   /* Item-line photo controls work by delegation: the 📷 buttons
