@@ -109,8 +109,12 @@
     var owes = 0, gets = 0;
     db.dues.forEach(function (d) {
       if (d.status === "Settled") return;
-      if (d.debtorStoreId === storeId) owes += +d.amount || 0;
-      if (d.creditorStoreId === storeId) gets += +d.amount || 0;
+      // Owes/Gets track what is still outstanding: amount taken
+      // minus what has already been returned (paidAmount).
+      var rem = (+d.amount || 0) - (+d.paidAmount || 0);
+      if (rem <= 0) return;
+      if (d.debtorStoreId === storeId) owes += rem;
+      if (d.creditorStoreId === storeId) gets += rem;
     });
     return {
       store: store, opening: +store.opening || 0,

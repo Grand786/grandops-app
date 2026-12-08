@@ -23,6 +23,7 @@
     flowOpenId: null,     // flow (waybill) whose detail is open in the Boxes tab
     flowJustMade: null,   // id of the most recently completed flow (highlighted in the list)
     reqPanel: null,       // {type, coll, recordId, label}
+    duePanel: null,       // id of the due whose Record Return panel is open
     exportOpen: false,    // export/download modal visibility
     exp: null,            // {storeId, format, sel:{key:bool}} while modal is open
     lightbox: null        // receipt photo data URL while the photo viewer is open
@@ -254,7 +255,7 @@
   function bindShell() {
     document.querySelectorAll("[data-nav]").forEach(function (b) {
       b.addEventListener("click", function () {
-        state.view = b.getAttribute("data-nav"); state.reqPanel = null; state.flowOpenId = null; render();
+        state.view = b.getAttribute("data-nav"); state.reqPanel = null; state.duePanel = null; state.flowOpenId = null; render();
         window.scrollTo(0, 0);
       });
     });
@@ -419,6 +420,7 @@
       '<label class="flabel">From Store</label>' + storePickHtml("dtFrom", d.stores, d.stores[0].id) +
       '<label class="flabel">To Store</label>' + storePickHtml("dtTo", d.stores, d.stores[0].id) +
       '<label class="flabel">Amount (R)</label><input class="finput" id="dtAmount" type="number" min="1" placeholder="e.g. 2000">' +
+      '<label class="flabel">Date</label><input class="finput" id="dtDate" type="date" value="' + todayStr() + '">' +
       '<div id="dtErr"></div>' +
       '<div class="btn-row"><button class="btn secondary" id="dtGo">Transfer Now</button></div></div>';
     html += '<div class="section-title">Funds History</div>';
@@ -449,7 +451,7 @@
       var from = pickVal("dtFrom"), to = pickVal("dtTo"), amt = parseFloat($("#dtAmount").value);
       if (from === to) { $("#dtErr").innerHTML = '<div class="err">From and To store cannot be the same.</div>'; return; }
       if (!amt || amt <= 0) { $("#dtErr").innerHTML = '<div class="err">Please enter a valid amount.</div>'; return; }
-      D.add("transfers", { date: todayStr(), fromStoreId: from, toStoreId: to, amount: amt,
+      D.add("transfers", { date: $("#dtDate").value || todayStr(), fromStoreId: from, toStoreId: to, amount: amt,
         requestedBy: state.user.email, status: "Approved", decidedBy: state.user.email })
         .then(function () { toast("Transfer done ✔"); render(); });
     });
@@ -481,7 +483,7 @@
       '<label class="flabel">Paying Store (payment cuts from here)</label>' +
       (isOwner() ? storePickHtml("pfStore", d.stores, payingId)
                  : '<input class="finput" value="' + esc(storeName(payingId)) + '" disabled>') +
-      '<label class="flabel">Date</label><input class="finput" id="pfDate" type="date" value="' + (state.pfDate || todayStr()) + '">' +
+      '<label class="flabel">Date</label><input class="finput" id="pfDate" type="date" value="' + ((state.pfDate && state.pfDateDay === todayStr()) ? state.pfDate : todayStr()) + '">' +
       '<label class="flabel">Bought For Store (stock goes here)</label>' + storePickHtml("pfFor", d.stores, state.pfFor || payingId) +
       '<label class="flabel">Supplier (Shop)</label><div style="display:flex;gap:8px">' +
         '<select class="finput" id="pfSupplier" style="flex:1">' + supOpts + '</select>' +
@@ -522,7 +524,7 @@
     if (document.getElementById("pk-pfStore")) state.pfStore = pickerVals.pfStore;
     if (document.getElementById("pk-pfFor")) state.pfFor = pickerVals.pfFor;
     var sup = $("#pfSupplier"); if (sup) state.pfSupplier = sup.value;
-    var dt = $("#pfDate"); if (dt) state.pfDate = dt.value;
+    var dt = $("#pfDate"); if (dt) { state.pfDate = dt.value; state.pfDateDay = todayStr(); }
     var nt = $("#pfNotes"); if (nt) state.pfNotes = nt.value;
   }
   function bindPurchaseForm() {
@@ -627,6 +629,7 @@
             jobs.push(D.add("dues", {
               date: rec.date, debtorStoreId: forId, creditorStoreId: payingId,
               amount: it.amount, item: it.name, qty: it.qty, status: "Pending",
+              paidAmount: 0, payments: [],
               purchaseId: saved.id, createdBy: state.user.email, settledDate: ""
             }));
           });
@@ -634,7 +637,7 @@
         return Promise.all(jobs);
       }).then(function () {
         state.billItems = [{ name: "", qty: "", amount: "" }];
-        state.pfReceipt = ""; state.pfNotes = "";
+        state.pfReceipt = ""; state.pfNotes = ""; state.pfDate = null; state.pfDateDay = null;
         toast("Bill saved ✔ " + billNo);
         state.view = "purchases"; render();
       });
@@ -813,6 +816,7 @@
       '<label class="flabel">From</label><input class="finput" value="' + esc(storeName(sid)) + '" disabled>' +
       '<label class="flabel">To Store</label>' + storePickHtml("trTo", others, others.length ? others[0].id : null) +
       '<label class="flabel">Amount (R)</label><input class="finput" id="trAmount" type="number" min="1" placeholder="e.g. 1500">' +
+      '<label class="flabel">Date</label><input class="finput" id="trDate" type="date" value="' + todayStr() + '">' +
       '<div id="trErr"></div>' +
       '<div class="btn-row"><button class="btn" id="trSend">Send Request</button></div></div>' +
       '<div class="section-title">My Transfers</div>';
@@ -839,7 +843,7 @@
         type: "Funds Transfer", target: "Transfer", targetId: "", storeId: myStoreId(),
         requestedBy: state.user.email,
         details: "Transfer " + fmtR(amt) + " from " + storeName(myStoreId()) + " to " + storeName(to),
-        payload: { fromStoreId: myStoreId(), toStoreId: to, amount: amt },
+        payload: { fromStoreId: myStoreId(), toStoreId: to, amount: amt, date: $("#trDate").value || todayStr() },
         status: "Pending", decidedBy: ""
       }).then(function () { toast("Transfer request sent ✔"); render(); });
     });
@@ -878,8 +882,20 @@
         byEmail: r.requestedBy, viaRequest: r.id });
     }
     if (r.type === "Funds Transfer") {
-      return D.add("transfers", { date: todayStr(), fromStoreId: p.fromStoreId, toStoreId: p.toStoreId,
+      return D.add("transfers", { date: p.date || todayStr(), fromStoreId: p.fromStoreId, toStoreId: p.toStoreId,
         amount: +p.amount || 0, requestedBy: r.requestedBy, status: "Approved", decidedBy: state.user.email });
+    }
+    if (r.type === "Due Return" && p.dueId) {
+      // A manager asked to record money returned (wapis) against a
+      // due. Apply it against the CURRENT record so partial returns
+      // stack correctly even if other returns landed meanwhile.
+      var du = db().dues.filter(function (x) { return x.id === p.dueId; })[0];
+      if (!du) return Promise.resolve();
+      var paid = (+du.paidAmount || 0) + (+p.amount || 0);
+      var patch = { paidAmount: paid,
+        payments: (du.payments || []).concat([{ amount: +p.amount || 0, date: p.date || todayStr(), by: r.requestedBy }]) };
+      if (paid >= (+du.amount || 0)) { patch.status = "Settled"; patch.settledDate = p.date || todayStr(); }
+      return D.update("dues", du.id, patch);
     }
     if (r.type === "Delete Record" && p.coll && p.recordId) {
       return D.remove(p.coll, p.recordId);
@@ -942,7 +958,56 @@
     }).join("");
     return html + "</div>";
   }
-  /* ---------------- dues ---------------- */
+  /* ---------------- dues ----------------
+     A due is a simple money story: one store TOOK money/goods
+     from another (Liye), some may have been RETURNED (Wapis),
+     and the rest is still owing (Baqi). paidAmount + payments[]
+     track the returns; the card shows only these three figures. */
+  function duePaid(du) { return +du.paidAmount || 0; }
+  function dueRemaining(du) { return Math.max(0, (+du.amount || 0) - duePaid(du)); }
+  function dueStatusLabel(du) {
+    if (du.status === "Settled" || dueRemaining(du) <= 0) return "Settled";
+    return duePaid(du) > 0 ? "Partly Returned" : "Open";
+  }
+  function recordDueReturn(du, amt, date) {
+    var paid = duePaid(du) + amt;
+    var patch = { paidAmount: paid,
+      payments: (du.payments || []).concat([{ amount: amt, date: date, by: state.user.email }]) };
+    if (paid >= (+du.amount || 0)) { patch.status = "Settled"; patch.settledDate = date; }
+    return D.update("dues", du.id, patch);
+  }
+  function dueCardHtml(du) {
+    var paid = duePaid(du), rem = dueRemaining(du), lbl = dueStatusLabel(du);
+    var canReturn = rem > 0 && (isOwner() || du.creditorStoreId === myStoreId());
+    var html = '<div class="list-row due-card">' +
+      '<div class="lr-top"><span class="lr-title">' +
+      esc(storeName(du.debtorStoreId)) + ' <span class="mut">owes</span> ' + esc(storeName(du.creditorStoreId)) + '</span>' +
+      '<span class="badge ' + (lbl === "Settled" ? "settled" : "pending") + '">' + lbl + "</span></div>" +
+      '<div class="due-amounts">' +
+      '<div class="due-amt"><span class="plabel">Liye · Taken</span><span class="due-val">' + fmtR(du.amount) + "</span></div>" +
+      '<div class="due-amt"><span class="plabel">Wapis · Returned</span><span class="due-val pos">' + fmtR(paid) + "</span></div>" +
+      '<div class="due-amt"><span class="plabel">Baqi · Remaining</span><span class="due-val' + (rem > 0 ? " neg" : "") + '">' + fmtR(rem) + "</span></div>" +
+      "</div>" +
+      '<div class="lr-sub">' + fmtDate(du.date) +
+      (du.settledDate ? " · Settled " + fmtDate(du.settledDate) : "") + "</div>";
+    if ((du.payments || []).length) {
+      html += '<div class="due-pays">' + du.payments.map(function (py) {
+        return '<div class="due-pay">↩ ' + fmtR(py.amount) + " wapis · " + fmtDate(py.date) + "</div>";
+      }).join("") + "</div>";
+    }
+    if (canReturn) {
+      html += '<div class="btn-row"><button class="btn green small" data-return="' + du.id + '">↩ Record Return / Wapis</button></div>';
+    }
+    if (state.duePanel === du.id) {
+      html += '<div class="mt">' +
+        '<label class="flabel">Return Amount (R)</label><input class="finput" id="dueAmt" type="number" min="1" max="' + rem + '" value="' + rem + '">' +
+        '<label class="flabel">Date</label><input class="finput" id="dueDate" type="date" value="' + todayStr() + '">' +
+        '<div id="dueErr"></div>' +
+        '<div class="btn-row"><button class="btn green small" id="dueSave">Save Return</button>' +
+        '<button class="btn secondary small" id="dueCancel">Cancel</button></div></div>';
+    }
+    return html + "</div>";
+  }
   function duesView() {
     var d = db();
     var filter = state.dueStoreId;
@@ -961,21 +1026,12 @@
         '<label class="flabel">Item</label><input class="finput" id="duItem" placeholder="Item name">' +
         '<label class="flabel">Qty</label><input class="finput" id="duQty" type="number" min="0" placeholder="Qty">' +
         '<label class="flabel">Amount (R)</label><input class="finput" id="duAmount" type="number" min="1" placeholder="Amount">' +
+        '<label class="flabel">Date</label><input class="finput" id="duDate" type="date" value="' + todayStr() + '">' +
         '<div id="duErr"></div><div class="btn-row"><button class="btn" id="duAdd">Add Due</button></div></div>';
     }
     html += '<div class="section-title">Dues</div>';
     if (!list.length) html += '<div class="empty"><span class="big">🤝</span>No dues yet.</div>';
-    html += list.map(function (du) {
-      var canSettle = du.status !== "Settled" && (isOwner() || du.creditorStoreId === myStoreId());
-      return '<div class="list-row"><div class="lr-top"><span class="lr-title">' +
-        esc(storeName(du.debtorStoreId)) + " owes " + esc(storeName(du.creditorStoreId)) + '</span>' +
-        '<span class="lr-amt">' + fmtR(du.amount) + "</span></div>" +
-        '<div class="lr-sub">' + esc(du.item) + " × " + esc(du.qty) + " · " + fmtDate(du.date) +
-        "\nBought by " + esc(du.createdBy || "") + (du.settledDate ? " · Settled " + fmtDate(du.settledDate) : "") + "</div>" +
-        '<div class="mt"><span class="badge ' + statusClass(du.status) + '">' + esc(du.status) + "</span></div>" +
-        (canSettle ? '<div class="btn-row"><button class="btn green small" data-settle="' + du.id + '">✔ Mark Settled</button></div>' : "") +
-        "</div>";
-    }).join("");
+    html += list.map(dueCardHtml).join("");
     return html + "</div>";
   }
   function bindDues() {
@@ -987,27 +1043,45 @@
       var amt = parseFloat($("#duAmount").value);
       if (deb === cre) { $("#duErr").innerHTML = '<div class="err">Debtor and creditor cannot be the same store.</div>'; return; }
       if (!amt || amt <= 0 || !$("#duItem").value.trim()) { $("#duErr").innerHTML = '<div class="err">Fill item and a valid amount.</div>'; return; }
-      D.add("dues", { date: todayStr(), debtorStoreId: deb, creditorStoreId: cre, amount: amt,
+      D.add("dues", { date: $("#duDate").value || todayStr(), debtorStoreId: deb, creditorStoreId: cre, amount: amt,
         item: $("#duItem").value.trim(), qty: parseFloat($("#duQty").value) || 0, status: "Pending",
+        paidAmount: 0, payments: [],
         purchaseId: "", createdBy: state.user.email, settledDate: "" })
         .then(function () { toast("Due added ✔"); render(); });
     });
-    document.querySelectorAll("[data-settle]").forEach(function (b) {
+    document.querySelectorAll("[data-return]").forEach(function (b) {
       b.addEventListener("click", function () {
-        var id = b.getAttribute("data-settle");
-        if (isOwner()) {
-          D.update("dues", id, { status: "Settled", settledDate: todayStr() })
-            .then(function () { toast("Due settled ✔"); render(); });
-        } else {
-          var du = db().dues.filter(function (x) { return x.id === id; })[0];
-          D.add("requests", { type: "Edit Record", target: "Due", targetId: id, storeId: myStoreId(),
-            requestedBy: state.user.email,
-            details: "Settle due: " + du.item + " · " + fmtR(du.amount) + " (" + storeName(du.debtorStoreId) + " → " + storeName(du.creditorStoreId) + ")",
-            payload: { coll: "dues", recordId: id, patch: { status: "Settled", settledDate: todayStr() }, label: "Due " + du.item },
-            status: "Pending", decidedBy: "" })
-            .then(function () { toast("Settle request sent to owner ✔"); render(); });
-        }
+        var id = b.getAttribute("data-return");
+        state.duePanel = state.duePanel === id ? null : id;
+        render();
       });
+    });
+    var dCancel = $("#dueCancel");
+    if (dCancel) dCancel.addEventListener("click", function () { state.duePanel = null; render(); });
+    var dSave = $("#dueSave");
+    if (dSave) dSave.addEventListener("click", function () {
+      var du = db().dues.filter(function (x) { return x.id === state.duePanel; })[0];
+      if (!du) { state.duePanel = null; render(); return; }
+      var amt = parseFloat($("#dueAmt").value);
+      var date = $("#dueDate").value || todayStr();
+      var rem = dueRemaining(du);
+      if (!amt || amt <= 0) { $("#dueErr").innerHTML = '<div class="err">Enter a valid return amount.</div>'; return; }
+      if (amt > rem) { $("#dueErr").innerHTML = '<div class="err">Return cannot be more than the Baqi (remaining) ' + fmtR(rem) + ".</div>"; return; }
+      if (isOwner()) {
+        recordDueReturn(du, amt, date).then(function () {
+          state.duePanel = null;
+          toast("Return recorded ✔ Baqi " + fmtR(rem - amt));
+          render();
+        });
+      } else {
+        D.add("requests", { type: "Due Return", target: "Due", targetId: du.id, storeId: myStoreId(),
+          requestedBy: state.user.email,
+          details: "Return " + fmtR(amt) + " (wapis) for due: " + storeName(du.debtorStoreId) + " owes " + storeName(du.creditorStoreId) +
+            " · Liye " + fmtR(du.amount) + " · Baqi after return " + fmtR(rem - amt),
+          payload: { dueId: du.id, amount: amt, date: date },
+          status: "Pending", decidedBy: "" })
+          .then(function () { state.duePanel = null; toast("Return request sent to owner ✔"); render(); });
+      }
     });
   }
 
@@ -1031,11 +1105,14 @@
   /* ---------------- flows / waybills ----------------
      Boxes shipped together form one FLOW (waybill). A flow is
      built as a DRAFT: boxes are saved one by one with the draft's
-     id in their flowId, then "Make Flow" stamps the flow with a
-     number (FLOW-YYMMDD-NN) and marks it done. The draft is a
-     normal record in the flows collection, so it survives reloads
-     and syncs like everything else. Boxes without a flowId are
-     loose boxes, exactly as before. */
+     id in their flowId, then "Make Flow" marks it done. When the
+     FIRST box joins a draft, the flow takes that box's store and
+     reserves the store's next flow number — a per-store sequence
+     starting at 1001 (1001, 1002, …) — and is shown everywhere
+     as "Flow 1001 · STORE NAME". The draft is a normal record in
+     the flows collection, so it survives reloads and syncs like
+     everything else. Boxes without a flowId are loose boxes,
+     exactly as before. */
   function flowsArr() { return db().flows || []; }
   function flowById(id) { return flowsArr().filter(function (f) { return f.id === id; })[0] || null; }
   function draftFlow() { return flowsArr().filter(function (f) { return f.status === "draft"; })[0] || null; }
@@ -1043,10 +1120,40 @@
     return db().boxes.filter(function (b) { return b.flowId === flowId; })
       .sort(function (a, b) { return String(a.createdAt).localeCompare(String(b.createdAt)); });
   }
-  function flowNoOf(box) {
+  // Next number in a store's sequence: 1001 + how many flows that
+  // store already has (drafts included), so numbers never repeat
+  // for a store.
+  function nextFlowSeq(storeId, excludeId) {
+    var used = flowsArr().filter(function (f) {
+      return f.storeId === storeId && f.id !== excludeId;
+    }).length;
+    return 1001 + used;
+  }
+  function flowSeq(f) {
+    if (!f) return null;
+    if (f.seq != null) return f.seq;
+    if (!f.storeId) return null;
+    // Flow created before sequences existed: derive its number
+    // from its place in the store's creation order.
+    var earlier = flowsArr().filter(function (x) {
+      return x.storeId === f.storeId && x.id !== f.id &&
+        String(x.createdAt || "") <= String(f.createdAt || "");
+    }).length;
+    return 1001 + earlier;
+  }
+  // The one display string used everywhere a flow is named:
+  // "Flow 1001 · AMZ CLICK" (just "Draft Flow" until the first
+  // box has fixed the flow's store and number).
+  function flowLabel(f) {
+    if (!f) return "";
+    var seq = flowSeq(f);
+    if (seq == null) return f.status === "draft" ? "Draft Flow" : "Flow";
+    return "Flow " + seq + " · " + storeName(f.storeId);
+  }
+  function flowLabelOf(box) {
     if (!box || !box.flowId) return "";
     var f = flowById(box.flowId);
-    return f && f.flowNo ? f.flowNo : "";
+    return f ? flowLabel(f) : "";
   }
   function canFlow() { return isOwner() || isStock(); }
   function fmtKg(n) { return String(Math.round((+n || 0) * 10) / 10); }
@@ -1059,15 +1166,6 @@
     });
     return { count: boxes.length, weight: weight, items: items, storeIds: storeIds };
   }
-  // FLOW-YYMMDD-NN — NN counts the flows already numbered that day.
-  function makeFlowNo(d) {
-    d = d || new Date();
-    function p(n) { return String(n).padStart(2, "0"); }
-    var prefix = "FLOW-" + String(d.getFullYear()).slice(2) + p(d.getMonth() + 1) + p(d.getDate()) + "-";
-    var used = flowsArr().filter(function (f) { return f.flowNo && f.flowNo.indexOf(prefix) === 0; }).length;
-    return prefix + p(used + 1);
-  }
-
   // Labelled-grid card for one box (flow detail) — same visual
   // language as the purchase card (.pcard / .pgrid).
   function boxCardHtml(b) {
@@ -1098,7 +1196,7 @@
     var st = flowStats(boxes);
     var stores = st.storeIds.map(function (id) { return storeName(id); }).join(", ") || "—";
     return '<div class="list-row flow-card' + (state.flowJustMade === f.id ? " hl" : "") + '" data-flowopen="' + f.id + '">' +
-      '<div class="lr-top"><span class="lr-title">🚚 ' + esc(f.flowNo) + '</span>' +
+      '<div class="lr-top"><span class="lr-title">🚚 ' + esc(flowLabel(f)) + '</span>' +
       '<span class="lr-amt">' + st.count + (st.count === 1 ? " box" : " boxes") + "</span></div>" +
       '<div class="lr-sub">' + esc(fmtDate(f.date)) + " · " + esc(stores) +
       "\n" + esc(fmtKg(st.weight)) + " kg total · " + st.items + " items" +
@@ -1110,7 +1208,7 @@
     var boxes = flowBoxes(dr.id);
     var st = flowStats(boxes);
     var html = '<div class="list-row draft-card">' +
-      '<div class="lr-top"><span class="lr-title">📝 Draft Flow</span>' +
+      '<div class="lr-top"><span class="lr-title">📝 ' + esc(flowSeq(dr) != null ? flowLabel(dr) + " — Draft" : "Draft Flow") + '</span>' +
       '<span class="lr-amt">' + st.count + (st.count === 1 ? " box" : " boxes") + " · " + esc(fmtKg(st.weight)) + " kg</span></div>" +
       '<div class="lr-sub">Started by ' + esc(dr.createdBy || "") + " · " + esc(fmtDate(dr.date)) +
       "\nNot a waybill yet — add the boxes, then tap Make Flow.</div>";
@@ -1132,7 +1230,8 @@
       return '<div class="draft-row"><span>📦 Box ' + esc(b.boxNo || "· " + fmtDate(b.date)) + " — " + esc(fmtKg(b.weightKg)) + " kg</span>" +
         '<button type="button" class="icon-btn draft-x" data-draftdel="' + b.id + '" aria-label="Remove box from draft">✕</button></div>';
     }).join("");
-    return '<div class="draft-panel"><div class="draft-head">📝 Draft Flow — <b>' + st.count +
+    return '<div class="draft-panel"><div class="draft-head">📝 ' +
+      esc(flowSeq(dr) != null ? flowLabel(dr) + " (Draft)" : "Draft Flow") + " — <b>" + st.count +
       (st.count === 1 ? " box" : " boxes") + "</b> · <b>" + esc(fmtKg(st.weight)) + " kg</b> total</div>" +
       (rows || '<div class="small mut">No boxes yet — fill the form and tap “Save Box &amp; Add Another”.</div>') +
       "</div>";
@@ -1147,7 +1246,7 @@
     var stores = st.storeIds.map(function (id) { return storeName(id); }).join(", ") || "—";
     var html = '<div class="view">' +
       '<button class="btn secondary small" id="flBack">← Back to Boxes</button>' +
-      '<div class="card" style="margin-top:12px"><h3>🚚 ' + esc(f.flowNo) + "</h3>" +
+      '<div class="card" style="margin-top:12px"><h3>🚚 ' + esc(flowLabel(f)) + "</h3>" +
       '<div class="pcard-meta"><span class="badge approved">Waybill</span>' +
       '<span class="badge grey">' + esc(fmtDate(f.date)) + "</span></div>" +
       '<div class="pgrid">' +
@@ -1169,11 +1268,12 @@
     if (!dr) return;
     var boxes = flowBoxes(dr.id);
     if (!boxes.length) { toast("Add at least one box first"); return; }
-    var no = makeFlowNo(new Date());
-    D.update("flows", dr.id, { status: "done", flowNo: no, date: todayStr() }).then(function () {
+    // The number was already reserved when the first box fixed
+    // the flow's store — making the flow just stamps it done.
+    D.update("flows", dr.id, { status: "done", date: todayStr() }).then(function () {
       state.flowJustMade = dr.id;
       state.flowOpenId = dr.id;
-      toast("Flow " + no + " created ✔");
+      toast(flowLabel(flowById(dr.id)) + " created ✔");
       render();
       window.scrollTo(0, 0);
     });
@@ -1250,7 +1350,7 @@
     if (!list.length) html += '<div class="empty"><span class="big">🧰</span>No boxes packed yet.</div>';
     html += list.map(function (b) {
       var label = b.boxNo ? "Box " + b.boxNo : "Box · " + fmtDate(b.date);
-      var fno = flowNoOf(b);
+      var fno = flowLabelOf(b);
       var msg = "📦 " + label + (fno ? "\nWaybill: " + fno : "") + "\nStore: " + storeName(b.storeId) +
         "\nWeight: " + b.weightKg + " kg\nSize: " + b.length + "×" + b.width + "×" + b.height + " cm" +
         "\nItems:\n" + b.items + "\nPacked by: " + b.packedBy + " · " + fmtDate(b.date);
@@ -1269,6 +1369,15 @@
   }
   function doAddBox(rec) {
     return D.add("boxes", rec).then(function () {
+      if (rec.flowId) {
+        var f = flowById(rec.flowId);
+        // First box in a draft fixes the flow's store and reserves
+        // that store's next flow number (1001, 1002, …).
+        if (f && !f.storeId) {
+          return D.update("flows", f.id, { storeId: rec.storeId, seq: nextFlowSeq(rec.storeId, f.id) });
+        }
+      }
+    }).then(function () {
       state.boxWarn = null; state.bxDraft = null;
       if (rec.flowId) {
         state.bxStore = rec.storeId; // next box starts on the store just used
@@ -1355,7 +1464,7 @@
     if (mk) mk.addEventListener("click", makeFlow);
     var flNew = $("#flNew");
     if (flNew) flNew.addEventListener("click", function () {
-      D.add("flows", { flowNo: "", status: "draft", createdBy: state.user.email, date: todayStr() })
+      D.add("flows", { status: "draft", storeId: null, seq: null, createdBy: state.user.email, date: todayStr() })
         .then(function () {
           toast("Draft flow started — add boxes, then tap Make Flow");
           render();
@@ -1583,17 +1692,20 @@
       }
       if (sec.key === "dues") {
         var drows = d.dues.filter(function (du) { return expInScope([du.debtorStoreId, du.creditorStoreId], scope); }).slice().sort(byDate);
-        aoa = [["Date", "Payer Store (Gets)", "Owed By Store (Owes)", "Amount", "Item", "Qty", "Status", "Settled Date", "Created By"]].concat(drows.map(function (du) {
-          return [fmtDate(du.date), storeName(du.creditorStoreId), storeName(du.debtorStoreId), +du.amount || 0, du.item, du.qty, du.status,
+        var dTaken = 0, dReturned = 0, dRemaining = 0;
+        aoa = [["Date", "Payer Store (Gets)", "Owed By Store (Owes)", "Taken (Liye)", "Returned (Wapis)", "Remaining (Baqi)", "Item", "Qty", "Status", "Settled Date", "Created By"]].concat(drows.map(function (du) {
+          var paid = +du.paidAmount || 0, rem = Math.max(0, (+du.amount || 0) - paid);
+          dTaken += +du.amount || 0; dReturned += paid; dRemaining += rem;
+          return [fmtDate(du.date), storeName(du.creditorStoreId), storeName(du.debtorStoreId), +du.amount || 0, paid, rem, du.item, du.qty, dueStatusLabel(du),
             du.settledDate ? fmtDate(du.settledDate) : "", du.createdBy || ""];
         }));
-        money = [3];
-        aoa.push(["TOTAL", "", "", drows.reduce(function (a, du) { return a + (+du.amount || 0); }, 0), "", "", "", "", ""]);
+        money = [3, 4, 5];
+        aoa.push(["TOTAL", "", "", dTaken, dReturned, dRemaining, "", "", "", "", ""]);
       }
       if (sec.key === "boxes") {
         var brows = d.boxes.filter(function (b) { return expInScope([b.storeId], scope); }).slice().sort(byDate);
         var flowMap = {};
-        (d.flows || []).forEach(function (f) { flowMap[f.id] = f.flowNo || ""; });
+        (d.flows || []).forEach(function (f) { flowMap[f.id] = flowLabel(f); });
         aoa = [["Date", "Box No", "Store", "Weight KG", "Length", "Width", "Height", "Items", "Packed By", "Flow"]].concat(brows.map(function (b) {
           return [fmtDate(b.date), b.boxNo, storeName(b.storeId), b.weightKg, b.length, b.width, b.height, b.items, b.packedBy,
             b.flowId ? (flowMap[b.flowId] || "") : ""];
