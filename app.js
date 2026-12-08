@@ -3638,10 +3638,12 @@
         : "") +
       (d.items || []).map(function (it) {
         var nm = catalogueRecordName(it);
-        return '<div class="sup-row"><div class="sup-info"><span class="sup-name">' + esc(nm) + '</span>' +
+        var thumb = it.image ? itemThumbHtml(nm) : '<span class="if-ph">📦</span>';
+        return '<div class="sup-row item-sku-row"><div class="item-sku-main">' + thumb +
+          '<div class="sup-info"><span class="sup-name">' + esc(nm) + '</span>' +
           '<span class="sup-num">' + (it.sku ? "SKU: " + esc(it.sku) + " ✔" : "⚠ SKU not saved") +
           (it.asin ? " · ASIN: " + esc(it.asin) : "") +
-          " · " + (it.storeId ? "🏪 " + esc(storeName(it.storeId)) + " only" : "All stores") + "</span></div>" +
+          " · " + (it.storeId ? "🏪 " + esc(storeName(it.storeId)) + " only" : "All stores") + "</span></div></div>" +
           '<div class="sup-edit"><input class="finput" data-itemsku="' + it.id + '" placeholder="e.g. G.O-BATH-GLOV" value="' + esc(it.sku || "") + '">' +
           '<button class="btn secondary small" data-itemskusave="' + it.id + '" type="button">Save</button></div></div>';
       }).join("") + "</div>" +

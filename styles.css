@@ -354,6 +354,9 @@ tr.sk-detail-row td{text-align:left; background:#fafaff; font-weight:500}
 .sup-edit{display:flex; gap:8px; margin-top:7px}
 .sup-edit .finput{flex:1}
 .sup-edit .btn{flex:0 0 auto}
+.item-sku-main{display:flex; align-items:center; gap:10px}
+.item-sku-main .sup-info{flex:1; min-width:0}
+.item-sku-row .item-thumb,.item-sku-row .if-ph{width:40px; height:40px}
 
 /* ---------- Reminders (Home) ---------- */
 .remind-card h3{margin-bottom:10px}
