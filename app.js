@@ -45,6 +45,7 @@
     amzSaleDelConfirm: null, // amzSales id awaiting a second tap to delete
     amzDispatch: null,    // flow id whose "Sent to Amazon" panel is open
     amzImport: null,      // {fileName, rows} parsed report awaiting preview/apply
+    itemsFile: null,      // {fileName, data, storeId} parsed Items File awaiting preview/apply
     purchMode: "list",    // purchases view: "list" | "supplier"
     supName: "",          // supplier chosen in the By Supplier view
     imgPick: null,        // {form, index} line whose 📷 button was tapped
@@ -229,7 +230,12 @@
     (d.purchases || []).forEach(function (p) { names.push(p.supplier); });
     return uniqueNames(names);
   }
-  function itemNames() {
+  /* All suggestable item names. When a store is known (the
+     form's store), catalogue items TAGGED for that store come
+     first, then untagged items (they belong to every store),
+     then items tagged for other stores — nothing is hidden,
+     only re-ordered, so the store's own items are one tap away. */
+  function itemNames(storeId) {
     var d = db(), names = [];
     (d.items || []).forEach(function (it) { names.push(catalogueRecordName(it)); });
     (d.purchases || []).forEach(function (p) {
@@ -238,7 +244,23 @@
     (d.boxes || []).forEach(function (b) {
       D.parseBoxItems(b.items).forEach(function (it) { names.push(it.name); });
     });
-    return uniqueNames(names);
+    var all = uniqueNames(names);
+    if (!storeId) return all;
+    var mine = {}, other = {};
+    (d.items || []).forEach(function (it) {
+      var key = catalogueRecordName(it).toLowerCase();
+      if (!key || !it.storeId) return;
+      if (it.storeId === storeId) mine[key] = true; else other[key] = true;
+    });
+    if (!Object.keys(mine).length && !Object.keys(other).length) return all;
+    var first = [], mid = [], last = [];
+    all.forEach(function (n) {
+      var k = n.toLowerCase();
+      if (mine[k]) first.push(n);
+      else if (other[k]) last.push(n);
+      else mid.push(n);
+    });
+    return first.concat(mid, last);
   }
   function matchingNames(names, query, limit) {
     var q = cleanName(query).toLowerCase(), lim = limit || 8;
@@ -566,6 +588,7 @@
       case "boxes": return boxesView();
       case "stock": return stockView();
       case "amzimport": return amzImportView();
+      case "itemsfile": return itemsFileView();
       case "orders": return ordersView();
       case "settings": return settingsView();
       default: return homeView();
@@ -576,7 +599,8 @@
       home: bindHome, store: bindStoreDetail, funds: bindFunds, add: bindPurchaseForm,
       purchases: bindPurchases, transfer: bindTransfer, approvals: bindApprovals,
       requests: bindRequests, dues: bindDues, boxes: bindBoxes, stock: bindStock,
-      orders: bindOrders, settings: bindSettings, amzimport: bindAmzImport
+      orders: bindOrders, settings: bindSettings, amzimport: bindAmzImport,
+      itemsfile: bindItemsFile
     }[state.view];
     if (fn) fn();
   }
@@ -973,7 +997,10 @@
       });
     });
     document.querySelectorAll(".bi-name").forEach(function (inp) {
-      bindAutocomplete(inp, document.getElementById("biList" + inp.getAttribute("data-i")), itemNames, function () {
+      bindAutocomplete(inp, document.getElementById("biList" + inp.getAttribute("data-i")), function () {
+        // Suggestions follow the "Bought For" store — its stock lives there.
+        return itemNames(pickVal("pfFor") || state.pfFor || (isOwner() ? null : myStoreId()));
+      }, function () {
         readBillForm();
         refreshBillTotals(+inp.getAttribute("data-i"));
         refreshLineMedia("bill", +inp.getAttribute("data-i"));
@@ -2197,7 +2224,9 @@
         readBoxItems();
         refreshLineMedia("box", +inp.getAttribute("data-i"));
       });
-      bindAutocomplete(inp, document.getElementById("bxList" + inp.getAttribute("data-i")), itemNames, function () {
+      bindAutocomplete(inp, document.getElementById("bxList" + inp.getAttribute("data-i")), function () {
+        return itemNames(pickVal("bxStore") || state.bxStore || null);
+      }, function () {
         readBoxItems();
         refreshLineMedia("box", +inp.getAttribute("data-i"));
       });
@@ -2413,6 +2442,10 @@
         " · Inbound " + formatQty(r.inbound) + '</span><span class="mv-note">' + esc(fmtDate(r.lastSnapshotDate)) + "</span></div>";
     } else {
       html += '<p class="small mut" style="margin:4px 0 0">No Amazon report imported for this item yet — Left is dispatches minus hand-recorded sales.</p>';
+    }
+    if (r.openingReceived > 0) {
+      html += '<div class="mv-row"><span>🏁 Opening baseline (Items File): ' + formatQty(r.openingReceived) +
+        ' were already at Amazon when counting started</span></div>';
     }
     html += '<div class="sk-sub">✍️ Hand-Recorded Amazon Sales</div>';
     if (!r.sales.length) {
@@ -2713,7 +2746,14 @@
     var cutoff = dateDaysAgo(29); // sold in the last 30 days, today included
     return Object.keys(display).sort().map(function (k) {
       var rec = recMap[k] || {};
-      var received = receivedMap[display[k]] || 0;
+      // Received = quantities in dispatched waybills PLUS any
+      // opening baseline loaded from an Items File (the owner's
+      // prepared per-store list: "this many were already at
+      // Amazon when the app started counting"). The baseline
+      // lives on the amzStock record as openingReceived so the
+      // report reconciliation (received − soldManual − snapLeft)
+      // keeps working unchanged on the next real FBA import.
+      var received = (receivedMap[display[k]] || 0) + (+rec.openingReceived || 0);
       var soldManual = manualMap[k] || 0;
       var soldReport = +rec.soldReport || 0;
       var sold30 = 0;
@@ -2729,7 +2769,8 @@
       });
       return {
         name: display[k], sku: itemSku(display[k]) || rec.sku || "",
-        received: received, soldManual: soldManual, soldReport: soldReport,
+        received: received, openingReceived: +rec.openingReceived || 0,
+        soldManual: soldManual, soldReport: soldReport,
         sold: soldManual + soldReport, left: left,
         reserved: +rec.reserved || 0, inbound: +rec.inbound || 0,
         lastLeft: rec.lastLeft != null ? +rec.lastLeft : null,
@@ -3056,6 +3097,215 @@
     });
   }
 
+  /* ---------------- items file (prepared per-store list) ----------------
+     The owner receives a prepared JSON file per store (built
+     from that store's Seller Central product list): each item's
+     short name, Amazon SKU, ASIN, product photo and the quantity
+     currently at Amazon. Loading it pre-fills the catalogue so
+     nobody types names again, and each item's qty becomes its
+     OPENING Amazon-stock baseline for that store. Item identity
+     is the SKU (case-insensitive), falling back to the name —
+     the same two keys the rest of the app uses. */
+  function normalizeItemsFile(json) {
+    if (!json || typeof json !== "object" || !Array.isArray(json.items)) return null;
+    var bySku = {}, order = [], invalid = 0;
+    json.items.forEach(function (raw) {
+      if (!raw || typeof raw !== "object") { invalid++; return; }
+      var name = cleanName(raw.name);
+      var sku = String(raw.sku == null ? "" : raw.sku).trim();
+      if (!name || !sku) { invalid++; return; }
+      var qty = null;
+      if (raw.qty != null && raw.qty !== "") {
+        var q = parseFloat(raw.qty);
+        if (isFinite(q) && q >= 0) qty = q;
+      }
+      var key = sku.toLowerCase();
+      if (!bySku[key]) order.push(key);
+      bySku[key] = { // a repeated SKU: the last row wins
+        name: name, sku: sku,
+        asin: String(raw.asin == null ? "" : raw.asin).trim(),
+        qty: qty,
+        image: (typeof raw.image === "string" && raw.image.indexOf("data:image/") === 0) ? raw.image : null
+      };
+    });
+    return {
+      storeId: typeof json.storeId === "string" ? json.storeId : "",
+      storeName: cleanName(json.storeName || ""),
+      items: order.map(function (k) { return bySku[k]; }),
+      invalid: invalid
+    };
+  }
+  /* Does this item already have Amazon numbers for this store —
+     dispatched waybills, an amzStock record, hand-recorded
+     Amazon sales, or a previous snapshot/opening row? When it
+     does, an Items File must NOT touch its figures: the opening
+     baseline is a starting line, not an overwrite. */
+  function amzHasData(storeId, itemName) {
+    var d = db(), key = cleanName(itemName).toLowerCase();
+    if (!storeId || !key) return false;
+    var received = D.amzReceived(d, storeId);
+    var hasFlow = Object.keys(received).some(function (n) {
+      return n.toLowerCase() === key && received[n] > 0;
+    });
+    if (hasFlow) return true;
+    function same(r) { return r.storeId === storeId && cleanName(r.itemName).toLowerCase() === key; }
+    if ((d.amzStock || []).some(same)) return true;
+    if ((d.amzSales || []).some(same)) return true;
+    return (d.amzSnapshots || []).some(function (sn) {
+      return sn.storeId === storeId && (sn.rows || []).some(function (r) {
+        return cleanName(r.itemName).toLowerCase() === key;
+      });
+    });
+  }
+  /* Preview analysis, before anything is saved: for every file
+     row — is it a new catalogue item or an update (matched by
+     SKU, else by name), and will its qty become an opening
+     baseline or be skipped because Amazon counting already
+     started for that item+store? */
+  function analyzeItemsFile(data, storeId) {
+    var rows = (data.items || []).map(function (fi) {
+      var existing = itemBySku(fi.sku) || itemRecord(fi.name);
+      var itemName = existing ? catalogueRecordName(existing) : fi.name;
+      var baseline = "none";
+      if (fi.qty != null) baseline = amzHasData(storeId, itemName) ? "started" : "opening";
+      return { fileItem: fi, existing: existing, isUpdate: !!existing, itemName: itemName, baseline: baseline };
+    });
+    var t = { count: rows.length, totalQty: 0, newCount: 0, updateCount: 0, openingCount: 0, startedCount: 0 };
+    rows.forEach(function (r) {
+      if (r.fileItem.qty != null) t.totalQty += r.fileItem.qty;
+      if (r.isUpdate) t.updateCount++; else t.newCount++;
+      if (r.baseline === "opening") t.openingCount++;
+      if (r.baseline === "started") t.startedCount++;
+    });
+    return { rows: rows, totals: t };
+  }
+  /* Applies a previewed Items File for one store. Catalogue
+     first (create or update by SKU/name — name, asin, photo
+     when the file provides one, and the store tag), then, per
+     item whose Amazon counting has NOT started, an amzStock
+     opening baseline (openingReceived = qty) plus one shared
+     amzSnapshots record of type "opening". Re-loading the same
+     file is safe: the second pass finds Amazon data everywhere
+     and skips every number. */
+  function applyItemsFile(data, storeId) {
+    var today = todayStr();
+    var created = 0, updated = 0, baselines = 0, skippedNumbers = 0;
+    var snapRows = [];
+    var chain = Promise.resolve();
+    (data.items || []).forEach(function (fi) {
+      chain = chain.then(function () {
+        var target = itemBySku(fi.sku) || itemRecord(fi.name);
+        // Amazon figures are keyed by the item's existing name;
+        // remember it before a possible rename via the patch.
+        var dataName = target ? catalogueRecordName(target) : fi.name;
+        var patch = { name: fi.name, sku: fi.sku, asin: fi.asin, storeId: storeId || null };
+        if (fi.image) patch.image = fi.image;
+        var job;
+        if (target) { updated++; job = D.update("items", target.id, patch); }
+        else {
+          created++;
+          job = D.add("items", Object.assign({ image: "", addedBy: state.user ? state.user.email : "" }, patch));
+        }
+        return job.then(function () {
+          if (fi.qty == null) return null;
+          if (amzHasData(storeId, dataName)) { skippedNumbers++; return null; }
+          baselines++;
+          snapRows.push({ sku: fi.sku, itemName: dataName, left: fi.qty, reserved: 0, inbound: 0 });
+          return D.add("amzStock", {
+            storeId: storeId, itemName: dataName, sku: fi.sku,
+            openingReceived: fi.qty, soldReport: 0, reserved: 0, inbound: 0,
+            lastLeft: fi.qty, lastSnapshotDate: today, soldDeltas: []
+          });
+        });
+      });
+    });
+    return chain.then(function () {
+      if (!snapRows.length) return null;
+      return D.add("amzSnapshots", {
+        storeId: storeId, date: today, by: state.user ? state.user.email : "",
+        type: "opening", rows: snapRows
+      });
+    }).then(function () {
+      return { created: created, updated: updated, baselines: baselines, skippedNumbers: skippedNumbers };
+    });
+  }
+  function itemsFileView() {
+    if (!state.itemsFile) return '<div class="view"><div class="empty">No items file loaded.</div></div>';
+    var d = db();
+    var data = state.itemsFile.data;
+    var sid = state.itemsFile.storeId;
+    var an = analyzeItemsFile(data, sid);
+    var t = an.totals;
+    var html = '<div class="view">' +
+      '<button class="btn secondary small" id="ifBack">← Back to Settings</button>' +
+      '<div class="card" style="margin-top:12px"><h3>📥 Load Items File — Preview</h3>' +
+      '<p class="small mut">File: ' + esc(state.itemsFile.fileName || "items.json") +
+      (data.storeName ? " · file store: " + esc(data.storeName) : "") +
+      ". <b>Nothing is saved until you tap Load Items.</b></p>" +
+      '<label class="flabel">Items belong to store</label>' +
+      storePickHtml("ifStore", d.stores, sid) +
+      '<div class="pgrid" style="margin-top:10px">' +
+      '<div class="pcell"><span class="plabel">Items</span><span class="pval">' + t.count + "</span></div>" +
+      '<div class="pcell"><span class="plabel">Total Qty at Amazon</span><span class="pval">' + formatQty(t.totalQty) + "</span></div>" +
+      '<div class="pcell"><span class="plabel">New Items</span><span class="pval">' + t.newCount + "</span></div>" +
+      '<div class="pcell"><span class="plabel">Updates</span><span class="pval">' + t.updateCount + "</span></div>" +
+      '<div class="pcell"><span class="plabel">Opening Baselines</span><span class="pval">' + t.openingCount + "</span></div>" +
+      '<div class="pcell"><span class="plabel">Numbers Skipped</span><span class="pval">' + t.startedCount + "</span></div>" +
+      "</div>" +
+      (data.invalid ? '<p class="small mut" style="margin:8px 0 0">⚠ ' + data.invalid + " row(s) in the file had no name or SKU and will be ignored.</p>" : "") +
+      "</div>";
+    html += an.rows.map(function (r) {
+      var fi = r.fileItem;
+      var badges = r.isUpdate
+        ? '<span class="badge grey">✏ Update</span>'
+        : '<span class="badge purple">➕ New</span>';
+      if (r.baseline === "started") {
+        badges += ' <span class="badge pending">stock already started — numbers skipped</span>';
+      } else if (r.baseline === "opening") {
+        badges += ' <span class="badge approved">🏁 opening baseline</span>';
+      }
+      var thumb = fi.image
+        ? '<img class="if-thumb" src="' + fi.image + '" alt="">'
+        : '<span class="if-ph">📦</span>';
+      return '<div class="list-row"><div class="if-row">' + thumb +
+        '<div class="grow"><div class="lr-title">' + esc(fi.name) + "</div>" +
+        '<div class="lr-sub">SKU ' + esc(fi.sku) +
+        (fi.asin ? " · ASIN " + esc(fi.asin) : "") +
+        (fi.qty != null ? " · Qty at Amazon: " + formatQty(fi.qty) : " · Qty: —") +
+        (r.isUpdate && r.itemName !== fi.name ? " · saved item: " + esc(r.itemName) : "") +
+        "</div></div>" + badges + "</div></div>";
+    }).join("");
+    html += '<div class="btn-row"><button class="btn green" id="ifApply">✔ Load Items</button>' +
+      '<button class="btn secondary" id="ifCancel">Cancel</button></div></div>';
+    return html;
+  }
+  function bindItemsFile() {
+    function leave() {
+      state.itemsFile = null; state.view = "settings"; render(); window.scrollTo(0, 0);
+    }
+    var back = $("#ifBack"); if (back) back.addEventListener("click", leave);
+    var cancel = $("#ifCancel"); if (cancel) cancel.addEventListener("click", leave);
+    if (!state.itemsFile) return;
+    bindStorePicker("ifStore", function (v) {
+      // Re-analyse against the newly chosen store: which items
+      // already have Amazon numbers can differ per store.
+      state.itemsFile.storeId = v;
+      render();
+    });
+    var apply = $("#ifApply");
+    if (apply) apply.addEventListener("click", function () {
+      var data = state.itemsFile.data, sid = state.itemsFile.storeId || pickVal("ifStore");
+      applyItemsFile(data, sid).then(function (res) {
+        state.itemsFile = null;
+        state.view = "settings";
+        toast("Items loaded ✔ — " + res.created + " new, " + res.updated + " updated, " +
+          res.baselines + " opening baselines" +
+          (res.skippedNumbers ? ", " + res.skippedNumbers + " numbers skipped" : ""));
+        render(); window.scrollTo(0, 0);
+      });
+    });
+  }
+
   /* ---------------- orders ----------------
      An order is a stock request sent to a supplier: pick the
      store, pick the supplier, list items + quantities, save —
@@ -3223,7 +3473,10 @@
         readOrderForm();
         refreshLineMedia("order", +inp.getAttribute("data-i"));
       });
-      bindAutocomplete(inp, document.getElementById("odList" + inp.getAttribute("data-i")), itemNames, function () {
+      bindAutocomplete(inp, document.getElementById("odList" + inp.getAttribute("data-i")), function () {
+        return itemNames((isOwner() || isStock())
+          ? (pickVal("ordStore") || state.ordStore || null) : myStoreId());
+      }, function () {
         readOrderForm();
         refreshLineMedia("order", +inp.getAttribute("data-i"));
       });
@@ -3378,10 +3631,17 @@
 
       '<div class="card"><h3>🏷️ Items &amp; Amazon SKUs</h3>' +
       '<p class="small mut">Har item ka Amazon SKU yahan save karein — Seller Central ki report isi SKU se item ko pehchanti hai. SKU report import ke waqt bhi save ho jata hai.</p>' +
+      (isOwner()
+        ? '<div class="btn-row"><button class="btn secondary" id="itemsFileBtn" type="button">📥 Load Items File</button></div>' +
+          '<input type="file" id="itemsFileInput" accept=".json,application/json" style="display:none">' +
+          '<p class="small mut">Owner: ek store ki tayyar Items File (naam + SKU + ASIN + photo + Amazon qty) load karein — pehle preview ayega, phir hi save hoga. Qty us store ke liye item ka opening Amazon baseline ban jati hai.</p>'
+        : "") +
       (d.items || []).map(function (it) {
         var nm = catalogueRecordName(it);
         return '<div class="sup-row"><div class="sup-info"><span class="sup-name">' + esc(nm) + '</span>' +
-          '<span class="sup-num">' + (it.sku ? "SKU: " + esc(it.sku) + " ✔" : "⚠ SKU not saved") + "</span></div>" +
+          '<span class="sup-num">' + (it.sku ? "SKU: " + esc(it.sku) + " ✔" : "⚠ SKU not saved") +
+          (it.asin ? " · ASIN: " + esc(it.asin) : "") +
+          " · " + (it.storeId ? "🏪 " + esc(storeName(it.storeId)) + " only" : "All stores") + "</span></div>" +
           '<div class="sup-edit"><input class="finput" data-itemsku="' + it.id + '" placeholder="e.g. G.O-BATH-GLOV" value="' + esc(it.sku || "") + '">' +
           '<button class="btn secondary small" data-itemskusave="' + it.id + '" type="button">Save</button></div></div>';
       }).join("") + "</div>" +
@@ -3463,6 +3723,32 @@
         });
       });
     });
+    var ifBtn = $("#itemsFileBtn"), ifInp = $("#itemsFileInput");
+    if (ifBtn && ifInp) {
+      ifBtn.addEventListener("click", function () { ifInp.click(); });
+      ifInp.addEventListener("change", function () {
+        var file = ifInp.files && ifInp.files[0];
+        if (!file) return;
+        var reader = new FileReader();
+        reader.onerror = function () { toast("That file could not be read."); };
+        reader.onload = function () {
+          var json = null;
+          try { json = JSON.parse(String(reader.result || "")); } catch (e) { json = null; }
+          var data = normalizeItemsFile(json);
+          if (!data || !data.items.length) {
+            toast("No usable items in that file — every item needs a name and an SKU.");
+            return;
+          }
+          var sid = storeById(data.storeId) ? data.storeId
+            : (db().stores[0] ? db().stores[0].id : data.storeId);
+          state.itemsFile = { fileName: file.name, data: data, storeId: sid };
+          state.view = "itemsfile";
+          render(); window.scrollTo(0, 0);
+        };
+        reader.readAsText(file);
+        ifInp.value = "";
+      });
+    }
     $("#setExport").addEventListener("click", openExportModal);
     var reset = $("#setReset");
     if (reset) reset.addEventListener("click", function () {
@@ -3968,7 +4254,15 @@
     parseAmzReport: parseAmzReport,
     analyzeAmzImport: analyzeAmzImport,
     applyAmzImport: applyAmzImport,
-    itemSku: itemSku
+    itemSku: itemSku,
+    // Items File: the .json file-picker cannot run under jsdom,
+    // so the harness drives normalize → preview → apply here.
+    normalizeItemsFile: normalizeItemsFile,
+    analyzeItemsFile: analyzeItemsFile,
+    applyItemsFile: applyItemsFile,
+    itemBySku: itemBySku,
+    ensureItemCatalogue: ensureItemCatalogue,
+    itemNames: itemNames
   };
 
   /* Item-line photo controls work by delegation: the 📷 buttons
