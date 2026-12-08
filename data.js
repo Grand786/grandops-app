@@ -42,7 +42,7 @@
       var key = name.toLowerCase();
       if (!name || seen[key]) return;
       seen[key] = true;
-      out.push({ id: "item_" + (out.length + 1), name: name, addedBy: "officecentral786@gmail.com" });
+      out.push({ id: "item_" + (out.length + 1), name: name, addedBy: "officecentral786@gmail.com", image: "" });
     }
     (purchases || []).forEach(function (p) {
       (p.items || []).forEach(function (it) { push(typeof it === "string" ? it : it && it.name); });
@@ -65,7 +65,7 @@
       var key = rec.name.toLowerCase();
       if (seen[key]) return;
       seen[key] = true;
-      db.items.push({ id: uid("item"), name: rec.name, addedBy: rec.addedBy });
+      db.items.push({ id: uid("item"), name: rec.name, addedBy: rec.addedBy, image: "" });
       changed = true;
     });
     return changed;
@@ -94,7 +94,7 @@
     var suppliers = ["A2 - Johannesburg", "Bella Jhb", "B9 Kzn", "Amy", "Kelly",
       "B2 kzn Pillows", "F01 Jhb", "Passion Kzn mops", "Ztoo & Lin", "Forever FA", "Istar"
     ].map(function (name, i) {
-      return { id: "sup_" + (i + 1), name: name, addedBy: "officecentral786@gmail.com" };
+      return { id: "sup_" + (i + 1), name: name, addedBy: "officecentral786@gmail.com", whatsapp: "" };
     });
     var funds = [
       { id: "f_seed1", date: "2026-12-07", storeId: "s_tg", amount: 2757,
@@ -129,7 +129,7 @@
     return {
       users: users, stores: stores, suppliers: suppliers, items: items, funds: funds,
       purchases: purchases, transfers: [], requests: [], dues: [], boxes: boxes,
-      flows: [],
+      flows: [], orders: [], sales: [],
       settings: { stockEmail: "bula16022008@gmail.com" }
     };
   }
@@ -200,11 +200,12 @@
   }
 
   // Stock per store: In = purchases bought FOR the store,
-  // Out = quantities packed into that store's boxes. Left = In − Out.
+  // Out = quantities packed into that store's boxes, Sold =
+  // quantities recorded as sales. Left = In − Out − Sold.
   function computeStock(db, storeId) {
     var map = {};
     function row(name) {
-      if (!map[name]) map[name] = { name: name, inQty: 0, outQty: 0, left: 0 };
+      if (!map[name]) map[name] = { name: name, inQty: 0, outQty: 0, soldQty: 0, left: 0 };
       return map[name];
     }
     db.purchases.forEach(function (p) {
@@ -215,8 +216,12 @@
       if (b.storeId !== storeId) return;
       parseBoxItems(b.items).forEach(function (it) { row(it.name).outQty += +it.qty || 0; });
     });
+    (db.sales || []).forEach(function (s) {
+      if (s.storeId !== storeId) return;
+      row(s.itemName).soldQty += +s.qty || 0;
+    });
     return Object.keys(map).sort().map(function (k) {
-      var r = map[k]; r.left = r.inQty - r.outQty; return r;
+      var r = map[k]; r.left = r.inQty - r.outQty - r.soldQty; return r;
     });
   }
 
@@ -246,6 +251,8 @@
       // before the item catalogue existed.
       var changed = false;
       if (!Array.isArray(this._db.flows)) { this._db.flows = []; changed = true; }
+      if (!Array.isArray(this._db.orders)) { this._db.orders = []; changed = true; }
+      if (!Array.isArray(this._db.sales)) { this._db.sales = []; changed = true; }
       if (mergeItemCatalogue(this._db)) changed = true;
       if (changed) this._save();
       return Promise.resolve();
@@ -308,7 +315,7 @@
     },
     _loadAll: function () {
       var self = this, colls = ["users", "stores", "suppliers", "items", "funds", "purchases",
-        "transfers", "requests", "dues", "boxes", "flows"];
+        "transfers", "requests", "dues", "boxes", "flows", "orders", "sales"];
       var cache = { settings: { stockEmail: "bula16022008@gmail.com" }, items: [] };
       var jobs = colls.map(function (c) {
         return self._fs.collection(c).get().then(function (snap) {
@@ -336,7 +343,7 @@
         var key = rec.name.toLowerCase();
         if (seen[key]) return;
         seen[key] = true;
-        var copy = { id: uid("item"), name: rec.name, addedBy: rec.addedBy };
+        var copy = { id: uid("item"), name: rec.name, addedBy: rec.addedBy, image: "" };
         this._cache.items.push(copy);
         missing.push(copy);
       }, this);
@@ -349,7 +356,7 @@
     },
     _seedRemote: function () {
       var self = this, seed = seedData(), batch = this._fs.batch();
-      ["users", "stores", "suppliers", "items", "funds", "purchases", "transfers", "requests", "dues", "boxes", "flows"]
+      ["users", "stores", "suppliers", "items", "funds", "purchases", "transfers", "requests", "dues", "boxes", "flows", "orders", "sales"]
         .forEach(function (c) {
           seed[c].forEach(function (rec) {
             var copy = Object.assign({}, rec), id = copy.id; delete copy.id;

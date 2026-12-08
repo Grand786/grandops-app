@@ -28,6 +28,20 @@
     courierPanel: null,   // flow id whose courier add/edit panel is open in the flow detail
     reqPanel: null,       // {type, coll, recordId, label}
     duePanel: null,       // id of the due whose Record Return panel is open
+    ordItems: [{ name: "", qty: "" }],  // item lines of the New Order form
+    ordSupplier: "",      // supplier typed on the New Order form
+    ordDate: null,        // date on the New Order form (defaults to today)
+    ordStore: null,       // store picked on the New Order form (owner/stock)
+    ordDelConfirm: null,  // order id awaiting a second tap to delete
+    stockFrom: "",        // stock date filter: from ("" = all time)
+    stockTo: null,        // stock date filter: to (null = today)
+    stockOpen: null,      // stock item name whose date-wise detail is open
+    salePanel: null,      // stock item name whose Record Sale panel is open
+    saleWarn: null,       // {storeId, name, qty, date, left} sale pending "Record Anyway"
+    saleDelConfirm: null, // sale id awaiting a second tap to delete
+    purchMode: "list",    // purchases view: "list" | "supplier"
+    supName: "",          // supplier chosen in the By Supplier view
+    imgPick: null,        // {form, index} line whose 📷 button was tapped
     exportOpen: false,    // export/download modal visibility
     exp: null,            // {storeId, format, sel:{key:bool}} while modal is open
     lightbox: null        // receipt photo data URL while the photo viewer is open
@@ -271,7 +285,126 @@
       return catalogueRecordName(s).toLowerCase() === clean.toLowerCase();
     });
     if (exists) return Promise.resolve(null);
-    return D.add("suppliers", { name: clean, addedBy: state.user ? state.user.email : "" });
+    return D.add("suppliers", { name: clean, addedBy: state.user ? state.user.email : "", whatsapp: "" });
+  }
+  /* ---------------- supplier WhatsApp + item images ----------------
+     Suppliers carry a WhatsApp number used to send orders.
+     Numbers are stored in international format: a South African
+     local number (082...) is normalised to 2782...; anything
+     already starting with the country code is kept as digits. */
+  function normWhatsApp(raw) {
+    var d = String(raw == null ? "" : raw).replace(/\D/g, "");
+    if (!d) return "";
+    if (d.charAt(0) === "0") d = "27" + d.slice(1);
+    else if (d.indexOf("27") !== 0 && d.length === 9) d = "27" + d;
+    return d;
+  }
+  function supplierRecord(name) {
+    var key = cleanName(name).toLowerCase();
+    if (!key) return null;
+    return (db().suppliers || []).filter(function (s) {
+      return catalogueRecordName(s).toLowerCase() === key;
+    })[0] || null;
+  }
+  function supplierWhatsApp(name) {
+    var rec = supplierRecord(name);
+    return rec ? normWhatsApp(rec.whatsapp) : "";
+  }
+  // Sets (or creates) a supplier's WhatsApp number.
+  function upsertSupplierWhatsApp(name, rawNum) {
+    var clean = cleanName(name), num = normWhatsApp(rawNum);
+    if (!clean || !num) return Promise.resolve(false);
+    var rec = supplierRecord(clean);
+    if (rec) return D.update("suppliers", rec.id, { whatsapp: num }).then(function () { return true; });
+    return D.add("suppliers", { name: clean, whatsapp: num, addedBy: state.user ? state.user.email : "" })
+      .then(function () { return true; });
+  }
+  function itemRecord(name) {
+    var key = cleanName(name).toLowerCase();
+    if (!key) return null;
+    return (db().items || []).filter(function (it) {
+      return catalogueRecordName(it).toLowerCase() === key;
+    })[0] || null;
+  }
+  function itemImage(name) {
+    var rec = itemRecord(name);
+    return rec && rec.image ? rec.image : "";
+  }
+  // Small rounded catalogue thumbnail; tapping opens the lightbox
+  // (handled by the delegated click listener in boot()).
+  function itemThumbHtml(name) {
+    var img = itemImage(name);
+    if (!img) return "";
+    return '<img class="item-thumb" data-itemthumb="' + esc(cleanName(name)) + '" src="' + img + '" alt="Photo of ' + esc(cleanName(name)) + '">';
+  }
+  /* The media cell of an item line (bill / box / order forms):
+     the item's catalogue thumbnail when it has one, plus a 📷
+     button to attach or change the photo. */
+  function lineMediaHtml(form, i, name) {
+    return '<div class="line-media" data-media="' + form + ":" + i + '">' +
+      itemThumbHtml(name) +
+      '<button type="button" class="img-btn" data-imgpick="' + form + ":" + i + '" title="Add / change item photo">📷</button></div>';
+  }
+  function lineNameOf(form, i) {
+    if (form === "bill") return state.billItems[i] ? state.billItems[i].name : "";
+    if (form === "box") return state.boxItems[i] ? state.boxItems[i].name : "";
+    if (form === "order") return state.ordItems[i] ? state.ordItems[i].name : "";
+    return "";
+  }
+  // Rebuilds one line's media cell after its item name changed, so
+  // the catalogue photo appears as soon as a known item is picked.
+  function refreshLineMedia(form, i) {
+    var cell = document.querySelector('[data-media="' + form + ":" + i + '"]');
+    if (!cell) return;
+    var tmp = document.createElement("div");
+    tmp.innerHTML = lineMediaHtml(form, i, lineNameOf(form, i));
+    cell.replaceWith(tmp.firstChild);
+  }
+  /* Saves a photo for a catalogue item. Attaching the FIRST photo
+     is saved straight away by any role; CHANGING an existing photo
+     is direct for the owner and goes through an approval request
+     ("Item Image Change") for everyone else. */
+  function applyItemImage(name, url) {
+    var clean = cleanName(name);
+    if (!clean) { toast("Type the item name first"); return Promise.resolve(); }
+    var rec = itemRecord(clean);
+    if (!rec) {
+      return D.add("items", { name: clean, image: url, addedBy: state.user ? state.user.email : "" })
+        .then(function () { toast("Item photo saved ✔"); });
+    }
+    if (!rec.image) {
+      return D.update("items", rec.id, { image: url })
+        .then(function () { toast("Item photo saved ✔"); });
+    }
+    if (isOwner()) {
+      return D.update("items", rec.id, { image: url })
+        .then(function () { toast("Item photo updated ✔"); });
+    }
+    return D.add("requests", {
+      type: "Item Image Change", target: "Item", targetId: rec.id,
+      storeId: myStoreId() || "",
+      requestedBy: state.user ? state.user.email : "",
+      details: "Change photo of item “" + clean + "”",
+      payload: { coll: "items", recordId: rec.id, patch: { image: url } },
+      status: "Pending", decidedBy: ""
+    }).then(function () { toast("Photo change sent to owner for approval ✔"); });
+  }
+  // Shared change-handler for the hidden file inputs behind the
+  // 📷 line buttons: compresses the picked photo, then saves it
+  // for the item named on the line that was tapped.
+  function handleItemImageFile(form, file) {
+    if (!file || !state.imgPick || state.imgPick.form !== form) return;
+    var index = state.imgPick.index;
+    if (form === "bill") readBillForm();
+    if (form === "box") readBoxForm();
+    if (form === "order") readOrderForm();
+    var name = lineNameOf(form, index);
+    if (!cleanName(name)) { toast("Type the item name first"); return; }
+    toast("Processing photo…");
+    compressImageFile(file, function (err, url) {
+      if (err) { toast(err.message || "Photo could not be added."); return; }
+      applyItemImage(name, url).then(function () { render(); });
+    });
   }
   function ensureItemCatalogue(names) {
     var wanted = uniqueNames(names);
@@ -281,7 +414,7 @@
           return catalogueRecordName(it).toLowerCase() === name.toLowerCase();
         });
         if (exists) return null;
-        return D.add("items", { name: name, addedBy: state.user ? state.user.email : "" });
+        return D.add("items", { name: name, addedBy: state.user ? state.user.email : "", image: "" });
       });
     }, Promise.resolve());
   }
@@ -342,14 +475,17 @@
   var NAV = {
     owner: [
       ["home", "🏠", "Home"], ["funds", "💰", "Funds"], ["approvals", "✅", "Approvals"],
-      ["dues", "🤝", "Dues"], ["stock", "📦", "Stock"], ["boxes", "🧰", "Boxes"], ["settings", "⚙️", "Stores"]
+      ["dues", "🤝", "Dues"], ["stock", "📦", "Stock"], ["boxes", "🧰", "Boxes"],
+      ["orders", "🛒", "Orders"], ["settings", "⚙️", "Stores"]
     ],
     manager: [
-      ["add", "🧾", "Add Bill"], ["purchases", "🛒", "Purchases"], ["transfer", "🔁", "Transfer"],
-      ["dues", "🤝", "Dues"], ["boxes", "🧰", "Boxes"], ["stock", "📦", "Stock"], ["requests", "📨", "Requests"]
+      ["home", "🏠", "Home"], ["add", "🧾", "Add Bill"], ["purchases", "🛒", "Purchases"], ["transfer", "🔁", "Transfer"],
+      ["dues", "🤝", "Dues"], ["boxes", "🧰", "Boxes"], ["stock", "📦", "Stock"],
+      ["orders", "🛒", "Orders"], ["requests", "📨", "Requests"]
     ],
     stock: [
-      ["boxes", "🧰", "Boxes"], ["stock", "📦", "Stock"], ["requests", "📨", "Requests"]
+      ["home", "🏠", "Home"], ["boxes", "🧰", "Boxes"], ["stock", "📦", "Stock"],
+      ["orders", "🛒", "Orders"], ["requests", "📨", "Requests"]
     ]
   };
 
@@ -410,6 +546,7 @@
       case "dues": return duesView();
       case "boxes": return boxesView();
       case "stock": return stockView();
+      case "orders": return ordersView();
       case "settings": return settingsView();
       default: return homeView();
     }
@@ -419,7 +556,7 @@
       home: bindHome, store: bindStoreDetail, funds: bindFunds, add: bindPurchaseForm,
       purchases: bindPurchases, transfer: bindTransfer, approvals: bindApprovals,
       requests: bindRequests, dues: bindDues, boxes: bindBoxes, stock: bindStock,
-      settings: bindSettings
+      orders: bindOrders, settings: bindSettings
     }[state.view];
     if (fn) fn();
   }
@@ -452,17 +589,104 @@
     });
   }
 
+  /* ---------------- home reminders ----------------
+     One "needs attention" card for every role, showing only
+     what that role can see, and only rows that are non-zero.
+     Each row taps through to the tab that deals with it. */
+  function daysOld(dateStr) {
+    if (!dateStr) return 0;
+    var then = new Date(String(dateStr).slice(0, 10) + "T00:00:00");
+    var now = new Date(todayStr() + "T00:00:00");
+    if (isNaN(then) || isNaN(now)) return 0;
+    return Math.round((now - then) / 86400000);
+  }
+  function remindersHtml() {
+    var d = db(), rows = [];
+    if (isOwner()) {
+      var pc = pendingCount();
+      if (pc > 0) rows.push({ icon: "✅", view: "approvals", text: "<b>" + pc + "</b> approval" + (pc === 1 ? "" : "s") + " waiting for you" });
+    } else {
+      var minePending = (d.requests || []).filter(function (r) {
+        return r.requestedBy === state.user.email && r.status === "Pending";
+      }).length + (d.transfers || []).filter(function (t) {
+        return t.requestedBy === state.user.email && t.status === "Pending";
+      }).length;
+      if (minePending > 0) rows.push({ icon: "📨", view: "requests", text: "<b>" + minePending + "</b> of your requests still pending" });
+    }
+    if (canFlow()) {
+      var dr = draftFlow();
+      if (dr) {
+        var nBoxes = flowBoxes(dr.id).length;
+        rows.push({ icon: "📝", view: "boxes", text: "<b>1 draft flow</b> — " + nBoxes + (nBoxes === 1 ? " box" : " boxes") + ", not completed" });
+      }
+    }
+    var lowCount = 0, negCount = 0;
+    d.stores.filter(function (s) { return canSeeStore(s.id); }).forEach(function (s) {
+      D.computeStock(d, s.id).forEach(function (r) {
+        if (r.left < 0) { negCount++; lowCount++; }
+        else if (r.left <= 3) lowCount++;
+      });
+    });
+    if (lowCount > 0) {
+      rows.push({ icon: "⚠️", view: "stock",
+        text: (negCount > 0 ? "<b>" + negCount + "</b> item" + (negCount === 1 ? "" : "s") + " with NEGATIVE stock · " : "") +
+          "<b>" + lowCount + "</b> item" + (lowCount === 1 ? "" : "s") + " low on stock (Left ≤ 3)" });
+    }
+    var duesRem = 0;
+    (d.dues || []).forEach(function (du) {
+      if (du.status === "Settled") return;
+      var visible = isOwner() || isStock() || du.debtorStoreId === myStoreId() || du.creditorStoreId === myStoreId();
+      if (visible) duesRem += dueRemaining(du);
+    });
+    if (duesRem > 0) rows.push({ icon: "🤝", view: "dues", text: "Open dues: <b>" + fmtR(duesRem) + "</b> still outstanding" });
+    var oldOrders = (d.orders || []).filter(function (o) {
+      return o.status === "Pending" && canSeeOrder(o) && daysOld(o.date) > 2;
+    }).length;
+    if (oldOrders > 0) rows.push({ icon: "🛒", view: "orders", text: "<b>" + oldOrders + "</b> order" + (oldOrders === 1 ? "" : "s") + " pending for over 2 days" });
+
+    var html = '<div class="card remind-card"><h3>🔔 Reminders / Tawajjo</h3>';
+    if (!rows.length) {
+      html += '<div class="remind-ok">✅ Sab theek hai — nothing needs attention.</div>';
+    } else {
+      html += rows.map(function (r) {
+        return '<button type="button" class="remind-row" data-goto="' + r.view + '">' +
+          '<span class="ric">' + r.icon + '</span><span>' + r.text + '</span><span class="rgo">→</span></button>';
+      }).join("");
+    }
+    return html + "</div>";
+  }
+
   /* ---------------- owner home / ledger ---------------- */
   function homeView() {
     var d = db();
+    if (!isOwner()) {
+      var html = '<div class="view">' + remindersHtml();
+      if (!isStock()) {
+        var st = D.computeStoreStats(d, myStoreId());
+        if (st) {
+          html += '<div class="section-title">My Store</div>' +
+            '<button class="store-row" data-store="' + st.store.id + '">' +
+            '<span class="avatar">' + esc(initials(st.store.name)) + "</span>" +
+            '<span><span class="sname">' + esc(st.store.name) + '</span>' +
+            '<span class="ssub" style="display:block">Opening ' + fmtR(st.opening) + " · Purchases " + fmtR(st.purchases) + "</span></span>" +
+            '<span class="sbal"><span class="amt">' + fmtR(st.balance) + "</span>" +
+            '<span style="display:block">' +
+              (st.owes ? '<span class="owes">Owes ' + fmtR(st.owes) + "</span> " : "") +
+              (st.gets ? '<span class="gets">Gets ' + fmtR(st.gets) + "</span>" : "") +
+            "</span></span></button>";
+        }
+      }
+      return html + "</div>";
+    }
     var stats = d.stores.map(function (s) { return D.computeStoreStats(d, s.id); });
     var total = stats.reduce(function (a, s) { return a + s.balance; }, 0);
-    var html = '<div class="view"><div class="tiles">' +
+    var html2 = '<div class="view"><div class="tiles">' +
       '<div class="tile"><div class="num">' + d.stores.length + '</div><div class="lbl">Stores</div></div>' +
       '<div class="tile"><div class="num">' + pendingCount() + '</div><div class="lbl">Pending</div></div>' +
       '<div class="tile total"><div class="num">' + fmtR(total) + '</div><div class="lbl">Total Balance</div></div></div>';
-    html += '<div class="section-title">All Stores</div>';
-    html += stats.map(function (st) {
+    html2 += remindersHtml();
+    html2 += '<div class="section-title">All Stores</div>';
+    html2 += stats.map(function (st) {
       return '<button class="store-row" data-store="' + st.store.id + '">' +
         '<span class="avatar">' + esc(initials(st.store.name)) + "</span>" +
         '<span><span class="sname">' + esc(st.store.name) + '</span>' +
@@ -473,12 +697,18 @@
           (st.gets ? '<span class="gets">Gets ' + fmtR(st.gets) + "</span>" : "") +
         "</span></span></button>";
     }).join("");
-    return html + "</div>";
+    return html2 + "</div>";
   }
   function bindHome() {
     document.querySelectorAll("[data-store]").forEach(function (b) {
       b.addEventListener("click", function () {
         state.storeId = b.getAttribute("data-store"); state.view = "store"; render(); window.scrollTo(0, 0);
+      });
+    });
+    document.querySelectorAll("[data-goto]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        state.view = b.getAttribute("data-goto"); state.reqPanel = null; state.duePanel = null;
+        state.flowOpenId = null; state.courierPanel = null; render(); window.scrollTo(0, 0);
       });
     });
   }
@@ -599,6 +829,7 @@
     var st = D.computeStoreStats(d, payingId);
     var itemsHtml = state.billItems.map(function (it, i) {
       return '<div class="item-line bill-line">' +
+        lineMediaHtml("bill", i, it.name) +
         '<div class="combo"><input class="finput bi-name combo-input" data-i="' + i + '" placeholder="Item name" autocomplete="off" value="' + esc(it.name) + '">' +
         suggestListHtml("biList" + i) + "</div>" +
         '<input class="finput bi-qty" data-i="' + i + '" type="number" min="0" step="any" placeholder="Qty" value="' + esc(it.qty) + '">' +
@@ -624,7 +855,8 @@
         suggestListHtml("pfSupplierList") + "</div>" +
       '<p class="small mut" style="margin:6px 2px 0">Start typing to choose a saved supplier — a new name is saved with the bill.</p>' +
       '<label class="flabel">Items in this Bill</label>' +
-      '<div class="line-head" aria-hidden="true"><span>Item</span><span>Qty</span><span>Rate</span><span>Total</span><span></span></div>' + itemsHtml +
+      '<div class="line-head" aria-hidden="true"><span></span><span>Item</span><span>Qty</span><span>Rate</span><span>Total</span><span></span></div>' + itemsHtml +
+      '<input type="file" id="biImgCam" accept="image/*" capture="environment" style="display:none">' +
       '<button class="btn secondary small" id="pfAddItem" type="button">+ Add Item</button>' +
       '<div class="bill-total"><span>Bill Total</span><span>' + fmtR(total) + "</span></div>" +
       '<label class="flabel">Payment</label><div class="toggle" id="pfPayToggle">' +
@@ -688,13 +920,20 @@
       inp.addEventListener("input", function () {
         readBillForm();
         refreshBillTotals(+inp.getAttribute("data-i"));
+        if (inp.classList.contains("bi-name")) refreshLineMedia("bill", +inp.getAttribute("data-i"));
       });
     });
     document.querySelectorAll(".bi-name").forEach(function (inp) {
       bindAutocomplete(inp, document.getElementById("biList" + inp.getAttribute("data-i")), itemNames, function () {
         readBillForm();
         refreshBillTotals(+inp.getAttribute("data-i"));
+        refreshLineMedia("bill", +inp.getAttribute("data-i"));
       });
+    });
+    var biImg = $("#biImgCam");
+    if (biImg) biImg.addEventListener("change", function () {
+      handleItemImageFile("bill", biImg.files && biImg.files[0]);
+      biImg.value = "";
     });
     document.querySelectorAll(".bi-del").forEach(function (b) {
       b.addEventListener("click", function () {
@@ -803,12 +1042,17 @@
   }
 
   /* ---------------- purchases list ---------------- */
+  function canSeePurchase(p) {
+    if (isOwner()) return true;
+    return p.storeId === myStoreId() || p.forStoreId === myStoreId();
+  }
   function purchasesView() {
+    var toggle = '<div class="toggle" id="puMode">' +
+      '<button data-pumode="list" class="' + (state.purchMode !== "supplier" ? "on" : "") + '">🧾 All Purchases</button>' +
+      '<button data-pumode="supplier" class="' + (state.purchMode === "supplier" ? "on" : "") + '">🏭 By Supplier</button></div>';
+    if (state.purchMode === "supplier") return '<div class="view">' + toggle + bySupplierHtml() + "</div>";
     var d = db();
-    var list = d.purchases.filter(function (p) {
-      if (isOwner()) return true;
-      return p.storeId === myStoreId() || p.forStoreId === myStoreId();
-    });
+    var list = d.purchases.filter(canSeePurchase);
     if (state.purchaseSearch) {
       var q = state.purchaseSearch.toLowerCase();
       list = list.filter(function (p) {
@@ -816,10 +1060,51 @@
       });
     }
     list.sort(function (a, b) { return String(b.createdAt).localeCompare(String(a.createdAt)); });
-    var html = '<div class="view"><input class="finput search-input" id="puSearch" placeholder="🔍 Search bill no, supplier, item…" value="' + esc(state.purchaseSearch) + '">';
+    var html = '<div class="view">' + toggle + '<input class="finput search-input" id="puSearch" placeholder="🔍 Search bill no, supplier, item…" value="' + esc(state.purchaseSearch) + '">';
     if (!list.length) html += '<div class="empty"><span class="big">🛒</span>No purchases found.</div>';
     html += list.map(function (p) { return purchaseRow(p); }).join("");
     return html + "</div>";
+  }
+  /* -------- Point 9: supplier-wise purchase history --------
+     Pick a supplier and see every bill from them (scoped to
+     the stores the signed-in role may see): totals up top,
+     then the same tidy purchase cards as the main list. */
+  function supplierPurchases(name) {
+    var key = cleanName(name).toLowerCase();
+    if (!key) return [];
+    return db().purchases.filter(function (p) {
+      return canSeePurchase(p) && cleanName(p.supplier).toLowerCase() === key;
+    }).sort(function (a, b) {
+      return String(b.date || "").localeCompare(String(a.date || "")) ||
+        String(b.createdAt || "").localeCompare(String(a.createdAt || ""));
+    });
+  }
+  function bySupplierHtml() {
+    var name = cleanName(state.supName || "");
+    var html = '<div class="card"><h3>🏭 Purchases by Supplier</h3>' +
+      '<label class="flabel">Supplier</label><div class="combo">' +
+      '<input class="finput combo-input" id="supPick" placeholder="Type supplier name" autocomplete="off" value="' + esc(state.supName || "") + '">' +
+      suggestListHtml("supPickList") + "</div>";
+    if (!name) {
+      html += '<p class="small mut" style="margin-top:8px">Pick a supplier to see everything bought from them — when, how much, and how it was paid.</p></div>';
+      return html;
+    }
+    var list = supplierPurchases(name);
+    var wa = supplierWhatsApp(name);
+    var totSpent = list.reduce(function (a, p) { return a + (+p.total || 0); }, 0);
+    var totQty = list.reduce(function (a, p) {
+      return a + (p.items || []).reduce(function (x, it) { return x + (+it.qty || 0); }, 0);
+    }, 0);
+    html += '<div class="pgrid" style="margin-top:12px">' +
+      '<div class="pcell"><span class="plabel">Total Spent</span><span class="pval">' + fmtR(totSpent) + "</span></div>" +
+      '<div class="pcell"><span class="plabel">Bills</span><span class="pval">' + list.length + "</span></div>" +
+      '<div class="pcell"><span class="plabel">Items Qty</span><span class="pval">' + formatQty(totQty) + "</span></div>" +
+      '<div class="pcell"><span class="plabel">WhatsApp</span><span class="pval">' +
+      (wa ? esc(wa) + ' <a class="link-btn" target="_blank" rel="noopener" href="https://wa.me/' + wa + '">📲 Chat</a>' : "Not saved") +
+      "</span></div></div></div>";
+    if (!list.length) html += '<div class="empty"><span class="big">🏭</span>No purchases from ' + esc(name) + " yet.</div>";
+    html += list.map(function (p) { return purchaseRow(p); }).join("");
+    return html;
   }
   /* ---------------- purchase card (shared layout) ---------------- */
   function emailShort(email) {
@@ -911,6 +1196,21 @@
   }
   function bindPurchases() {
     bindPhotoThumbs();
+    document.querySelectorAll("[data-pumode]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        state.purchMode = b.getAttribute("data-pumode");
+        state.reqPanel = null;
+        render();
+      });
+    });
+    var supPick = $("#supPick");
+    if (supPick) {
+      bindAutocomplete(supPick, $("#supPickList"), supplierNames, function (value) {
+        state.supName = value;
+        render();
+      });
+      supPick.addEventListener("input", function () { state.supName = supPick.value; });
+    }
     var s = $("#puSearch");
     if (s) s.addEventListener("input", function () {
       state.purchaseSearch = s.value;
@@ -1054,6 +1354,11 @@
         payments: (du.payments || []).concat([{ amount: +p.amount || 0, date: p.date || todayStr(), by: r.requestedBy }]) };
       if (paid >= (+du.amount || 0)) { patch.status = "Settled"; patch.settledDate = p.date || todayStr(); }
       return D.update("dues", du.id, patch);
+    }
+    if (r.type === "Item Image Change" && p.coll && p.recordId && p.patch) {
+      // A non-owner asked to change a catalogue item's photo;
+      // approval applies the new image to the item record.
+      return D.update(p.coll, p.recordId, p.patch);
     }
     if (r.type === "Delete Record" && p.coll && p.recordId) {
       return D.remove(p.coll, p.recordId);
@@ -1552,6 +1857,7 @@
     var bfDate = state.boxFormDay === todayStr() && bf.date ? bf.date : todayStr();
     var boxItemsHtml = state.boxItems.map(function (it, i) {
       return '<div class="item-line box-line">' +
+        lineMediaHtml("box", i, it.name) +
         '<div class="combo"><input class="finput bx-name combo-input" data-i="' + i + '" placeholder="Item name" autocomplete="off" value="' + esc(it.name) + '">' +
         suggestListHtml("bxList" + i) + "</div>" +
         '<input class="finput bx-qty" data-i="' + i + '" type="number" min="0" step="any" placeholder="Qty" value="' + esc(it.qty) + '">' +
@@ -1574,7 +1880,8 @@
       '<input class="finput" id="bxW" type="number" min="0" placeholder="Width" value="' + esc(bf.width || "") + '">' +
       '<input class="finput" id="bxH" type="number" min="0" placeholder="Height" value="' + esc(bf.height || "") + '"></div>' +
       '<label class="flabel">Items Inside</label>' +
-      '<div class="line-head box-head" aria-hidden="true"><span>Item</span><span>Qty</span><span></span></div>' + boxItemsHtml +
+      '<div class="line-head box-head" aria-hidden="true"><span></span><span>Item</span><span>Qty</span><span></span></div>' + boxItemsHtml +
+      '<input type="file" id="bxImgCam" accept="image/*" capture="environment" style="display:none">' +
       '<button class="btn secondary small" id="bxAddItem" type="button">+ Add Item</button>' +
       '<p class="small mut" style="margin:6px 2px 0">Choose a saved item or type a new name — new names are saved with the box.</p>' +
       '<label class="flabel">Date</label><input class="finput" id="bxDate" type="date" value="' + bfDate + '">' +
@@ -1791,9 +2098,19 @@
       });
     });
     document.querySelectorAll(".bx-name").forEach(function (inp) {
+      inp.addEventListener("input", function () {
+        readBoxItems();
+        refreshLineMedia("box", +inp.getAttribute("data-i"));
+      });
       bindAutocomplete(inp, document.getElementById("bxList" + inp.getAttribute("data-i")), itemNames, function () {
         readBoxItems();
+        refreshLineMedia("box", +inp.getAttribute("data-i"));
       });
+    });
+    var bxImg = $("#bxImgCam");
+    if (bxImg) bxImg.addEventListener("change", function () {
+      handleItemImageFile("box", bxImg.files && bxImg.files[0]);
+      bxImg.value = "";
     });
     document.querySelectorAll(".bx-del").forEach(function (b) {
       b.addEventListener("click", function () {
@@ -1838,28 +2155,524 @@
     if (flDiscard) flDiscard.addEventListener("click", discardDraft);
   }
 
-  /* ---------------- stock / inventory ---------------- */
+  /* ---------------- stock / inventory ----------------
+     Per store, per item: In (purchases received) − Packed
+     (into boxes) − Sold (recorded sales) = Left. The rate is
+     the weighted average of purchase rates, so Stock Value =
+     Left × avg rate. A date-range filter narrows the In and
+     Sold columns to movements inside the range, and every
+     item expands to a date-wise movement list. */
+  function stockDetail(storeId) {
+    var d = db();
+    var map = {};
+    function row(name) {
+      if (!map[name]) map[name] = { name: name, inQty: 0, inAmount: 0, packedQty: 0, soldQty: 0, movements: [], sales: [] };
+      return map[name];
+    }
+    d.purchases.forEach(function (p) {
+      if (p.forStoreId !== storeId) return;
+      (p.items || []).forEach(function (it) {
+        var qty = +it.qty || 0, rate = purchaseItemRate(it);
+        var amt = (it.amount != null && it.amount !== "") ? (+it.amount || 0) : qty * rate;
+        var r = row(it.name);
+        r.inQty += qty; r.inAmount += amt;
+        r.movements.push({ date: p.date || "", kind: "in", qty: qty, rate: rate, amount: amt,
+          note: (p.supplier || "") + (p.billNo ? " · " + p.billNo : ""), ts: p.createdAt || "" });
+      });
+    });
+    d.boxes.forEach(function (b) {
+      if (b.storeId !== storeId) return;
+      D.parseBoxItems(b.items).forEach(function (it) {
+        var r = row(it.name);
+        r.packedQty += +it.qty || 0;
+        r.movements.push({ date: b.date || "", kind: "packed", qty: +it.qty || 0,
+          note: "Box " + (b.boxNo || "—"), ts: b.createdAt || "" });
+      });
+    });
+    (d.sales || []).forEach(function (s) {
+      if (s.storeId !== storeId) return;
+      var r = row(s.itemName);
+      r.soldQty += +s.qty || 0;
+      r.sales.push(s);
+      r.movements.push({ date: s.date || "", kind: "sold", qty: +s.qty || 0, by: s.by, id: s.id, ts: s.createdAt || "" });
+    });
+    return Object.keys(map).sort().map(function (k) {
+      var r = map[k];
+      r.avgRate = r.inQty ? r.inAmount / r.inQty : 0;
+      r.left = r.inQty - r.packedQty - r.soldQty;
+      r.stockValue = r.left * r.avgRate;
+      r.sales.sort(function (a, b) { return String(b.date).localeCompare(String(a.date)) || String(b.createdAt || "").localeCompare(String(a.createdAt || "")); });
+      r.movements.sort(function (a, b) { return String(b.date).localeCompare(String(a.date)) || String(b.ts).localeCompare(String(a.ts)); });
+      return r;
+    });
+  }
+  function stockRange() {
+    var to = state.stockTo || todayStr();
+    return { from: state.stockFrom || "", to: to,
+      active: !!state.stockFrom || (!!state.stockTo && state.stockTo !== todayStr()) };
+  }
+  function inStockRange(dateStr, rg) {
+    var dt = String(dateStr || "").slice(0, 10);
+    return (!rg.from || dt >= rg.from) && dt <= rg.to;
+  }
+  function canRecordSale(storeId) {
+    return isOwner() || isStock() || myStoreId() === storeId;
+  }
+  function saleHistoryHtml(r, sid) {
+    if (!r.sales.length) return '<p class="small mut" style="margin:4px 0 0">No sales recorded yet.</p>';
+    return r.sales.map(function (s) {
+      var btn = "";
+      if (isOwner()) {
+        btn = state.saleDelConfirm === s.id
+          ? '<button class="btn red small" data-saledel2="' + s.id + '" type="button">⚠ Tap again to delete</button>'
+          : '<button class="btn secondary small" data-saledel="' + s.id + '" type="button">Delete</button>';
+      } else {
+        btn = '<button class="btn secondary small" data-salereqdel="' + s.id + '" type="button">Request Delete</button>';
+      }
+      return '<div class="mv-row"><span>🛒 Sold × ' + esc(formatQty(s.qty)) + " · " + esc(fmtDate(s.date)) +
+        '</span><span class="mv-note">by ' + esc(emailShort(s.by)) + "</span>" + btn + "</div>";
+    }).join("");
+  }
+  function stockDetailRowHtml(r, sid, rg) {
+    var mv = r.movements.map(function (m) {
+      var label, right = "";
+      if (m.kind === "in") {
+        label = "⬇ In × " + formatQty(m.qty) + " @ " + fmtR(m.rate);
+        right = fmtR(m.amount);
+      } else if (m.kind === "packed") {
+        label = "📦 Packed × " + formatQty(m.qty);
+      } else {
+        label = "🛒 Sold × " + formatQty(m.qty);
+        right = "by " + esc(emailShort(m.by));
+      }
+      return '<div class="mv-row"><span>' + label + " · " + esc(fmtDate(m.date)) + '</span>' +
+        '<span class="mv-note">' + esc(m.note || "") + right + "</span></div>";
+    }).join("");
+    var html = '<div class="sk-detail">' +
+      '<div class="sk-sub">📅 Date-wise movements</div>' + (mv || '<p class="small mut">No movements yet.</p>') +
+      '<div class="sk-sub">🛒 Sales history</div>' + saleHistoryHtml(r, sid);
+    if (canRecordSale(sid)) {
+      if (state.saleWarn && state.saleWarn.name === r.name && state.saleWarn.storeId === sid) {
+        var sw = state.saleWarn;
+        html += '<div class="warn" style="margin-top:10px">⚠️ <b>Low stock warning:</b><br>' +
+          esc(r.name) + " will go to " + (sw.left - sw.qty) + " (only " + sw.left + " left in stock)." +
+          '<br>Record anyway?<div class="btn-row"><button class="btn red small" id="saleForce" type="button">Record Anyway</button>' +
+          '<button class="btn secondary small" id="saleWarnCancel" type="button">Go Back</button></div></div>';
+      } else if (state.salePanel === r.name) {
+        html += '<div class="sk-sub">🛒 Record a sale</div>' +
+          '<div class="sale-form"><input class="finput" id="saleQty" type="number" min="0" step="any" placeholder="Qty sold">' +
+          '<input class="finput" id="saleDate" type="date" value="' + todayStr() + '">' +
+          '<button class="btn green small" id="saleSave" type="button">Save Sale</button>' +
+          '<button class="btn secondary small" id="saleCancel" type="button">Cancel</button></div>' +
+          '<div id="saleErr"></div>';
+      } else {
+        html += '<div class="btn-row" style="margin-top:10px"><button class="btn green small" data-saleopen="' + esc(r.name) + '" type="button">🛒 Record Sale</button></div>';
+      }
+    }
+    return html + "</div>";
+  }
   function stockView() {
     var d = db();
     var sid = state.stockStoreId || (isOwner() || isStock() ? d.stores[0].id : myStoreId());
     var visible = d.stores.filter(function (s) { return canSeeStore(s.id); });
-    var rows = D.computeStock(d, sid);
+    var rg = stockRange();
+    var rows = stockDetail(sid);
     var html = '<div class="view"><div class="mb">' + storePickHtml("skStore", visible, sid) + "</div>" +
-      '<div class="card"><h3>📦 Stock — ' + esc(storeName(sid)) + "</h3>";
+      '<div class="card"><h3>📦 Stock — ' + esc(storeName(sid)) + "</h3>" +
+      '<div class="sk-filter"><label>From<input class="finput" id="skFrom" type="date" value="' + esc(rg.from) + '"></label>' +
+      '<label>To<input class="finput" id="skTo" type="date" value="' + esc(rg.to) + '"></label>' +
+      (rg.active ? '<button class="btn secondary small" id="skClear" type="button">✕ All time</button>' : "") + "</div>" +
+      (rg.active ? '<p class="small mut">Showing In / Sold for ' + (rg.from ? esc(fmtDate(rg.from)) : "the beginning") + " – " + esc(fmtDate(rg.to)) + " · In value at purchase rates. Left, Rate &amp; Value are all-time.</p>" : "");
     if (!rows.length) html += '<div class="empty">No items yet. Stock appears here from purchases and packed boxes.</div>';
     else {
-      html += '<table class="stock"><tr><th>Item</th><th>In</th><th>Out</th><th>Left</th></tr>' +
-        rows.map(function (r) {
-          return "<tr><td>" + esc(r.name) + "</td><td>" + r.inQty + "</td><td>" + r.outQty + "</td>" +
-            '<td class="' + (r.left < 0 ? "left-neg" : "") + '">' + r.left + "</td></tr>";
-        }).join("") + "</table>" +
+      var totLeft = 0, totValue = 0;
+      var body = rows.map(function (r) {
+        totLeft += r.left; totValue += r.stockValue;
+        var inQty = r.inQty, inVal = r.inAmount, soldQty = r.soldQty;
+        if (rg.active) {
+          inQty = 0; inVal = 0; soldQty = 0;
+          r.movements.forEach(function (m) {
+            if (!inStockRange(m.date, rg)) return;
+            if (m.kind === "in") { inQty += m.qty; inVal += m.amount; }
+            if (m.kind === "sold") soldQty += m.qty;
+          });
+        }
+        var thumb = itemThumbHtml(r.name);
+        var open = state.stockOpen === r.name;
+        var out = "<tr><td>" + (thumb ? '<span class="stock-item">' + thumb + "<span>" + esc(r.name) + "</span></span>" : esc(r.name)) +
+          '<div class="cell-sub"><button class="link-btn" data-skopen="' + esc(r.name) + '" type="button">' + (open ? "▲ Hide dates" : "📅 Date-wise") + "</button>" +
+          (canRecordSale(sid) ? ' · <button class="link-btn" data-saleopen="' + esc(r.name) + '" type="button">🛒 Record Sale</button>' : "") + "</div></td>" +
+          "<td>" + formatQty(inQty) + (rg.active ? '<div class="cell-sub">' + fmtR(inVal) + "</div>" : "") + "</td>" +
+          "<td>" + formatQty(r.packedQty) + "</td><td>" + formatQty(soldQty) + "</td>" +
+          '<td class="' + (r.left < 0 ? "left-neg" : "") + '">' + formatQty(r.left) + "</td>" +
+          "<td>" + fmtR(r.avgRate) + "</td><td>" + fmtR(r.stockValue) + "</td></tr>";
+        if (open) out += '<tr class="sk-detail-row"><td colspan="7">' + stockDetailRowHtml(r, sid, rg) + "</td></tr>";
+        return out;
+      }).join("");
+      html += '<div class="stock-wrap"><table class="stock"><tr><th>Item</th><th>In</th><th>Packed</th><th>Sold</th><th>Left</th><th>Rate</th><th>Value</th></tr>' +
+        body + "</table></div>" +
+        '<div class="sk-totals"><span>Total Left: <b>' + formatQty(totLeft) + '</b></span><span>Total Stock Value: <b>' + fmtR(totValue) + "</b></span></div>" +
         (rows.some(function (r) { return r.left < 0; })
           ? '<div class="warn">⚠️ Some items are negative — more was packed/sold than purchased for this store. Check the purchases and boxes.</div>' : "");
     }
     return html + "</div></div>";
   }
+  function currentStockStoreId() {
+    var d = db();
+    return state.stockStoreId || (isOwner() || isStock() ? d.stores[0].id : myStoreId());
+  }
+  function doSaveSale(sale) {
+    return D.add("sales", sale).then(function () {
+      state.saleWarn = null; state.salePanel = null;
+      toast("Sale recorded ✔");
+      render();
+    });
+  }
   function bindStock() {
-    bindStorePicker("skStore", function (v) { state.stockStoreId = v; render(); });
+    bindStorePicker("skStore", function (v) {
+      state.stockStoreId = v; state.stockOpen = null; state.salePanel = null; state.saleWarn = null; render();
+    });
+    var from = $("#skFrom"), to = $("#skTo");
+    if (from) from.addEventListener("change", function () { state.stockFrom = from.value; render(); });
+    if (to) to.addEventListener("change", function () { state.stockTo = to.value; render(); });
+    var clear = $("#skClear");
+    if (clear) clear.addEventListener("click", function () { state.stockFrom = ""; state.stockTo = null; render(); });
+    document.querySelectorAll("[data-skopen]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var name = b.getAttribute("data-skopen");
+        state.stockOpen = state.stockOpen === name ? null : name;
+        render();
+      });
+    });
+    document.querySelectorAll("[data-saleopen]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        state.stockOpen = b.getAttribute("data-saleopen");
+        state.salePanel = b.getAttribute("data-saleopen");
+        state.saleWarn = null;
+        render();
+      });
+    });
+    var sid = currentStockStoreId();
+    var save = $("#saleSave");
+    if (save) save.addEventListener("click", function () {
+      var qty = parseFloat($("#saleQty").value);
+      var date = $("#saleDate").value || todayStr();
+      var name = state.salePanel;
+      if (!name) return;
+      if (!isFinite(qty) || qty <= 0) { $("#saleErr").innerHTML = '<div class="err">Enter the quantity sold.</div>'; return; }
+      var row = stockDetail(sid).filter(function (r) { return r.name === name; })[0];
+      var left = row ? row.left : 0;
+      if (qty > left && !state.saleWarn) {
+        state.saleWarn = { storeId: sid, name: name, qty: qty, date: date, left: left };
+        render();
+        return;
+      }
+      doSaveSale({ storeId: sid, itemName: name, qty: qty, date: date, by: state.user.email });
+    });
+    var force = $("#saleForce");
+    if (force) force.addEventListener("click", function () {
+      var sw = state.saleWarn;
+      if (sw) doSaveSale({ storeId: sw.storeId, itemName: sw.name, qty: sw.qty, date: sw.date, by: state.user.email });
+    });
+    var warnCancel = $("#saleWarnCancel");
+    if (warnCancel) warnCancel.addEventListener("click", function () { state.saleWarn = null; render(); });
+    var cancel = $("#saleCancel");
+    if (cancel) cancel.addEventListener("click", function () { state.salePanel = null; render(); });
+    document.querySelectorAll("[data-saledel]").forEach(function (b) {
+      b.addEventListener("click", function () { state.saleDelConfirm = b.getAttribute("data-saledel"); render(); });
+    });
+    document.querySelectorAll("[data-saledel2]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        D.remove("sales", b.getAttribute("data-saledel2")).then(function () {
+          state.saleDelConfirm = null; toast("Sale deleted"); render();
+        });
+      });
+    });
+    document.querySelectorAll("[data-salereqdel]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var s = (db().sales || []).filter(function (x) { return x.id === b.getAttribute("data-salereqdel"); })[0];
+        if (!s) return;
+        D.add("requests", {
+          type: "Delete Record", target: "Sale", targetId: s.id, storeId: s.storeId,
+          requestedBy: state.user.email,
+          details: "Delete sale: " + s.itemName + " × " + formatQty(s.qty) + " on " + fmtDate(s.date) + " (" + storeName(s.storeId) + ")",
+          payload: { coll: "sales", recordId: s.id, label: "Sale " + s.itemName + " × " + formatQty(s.qty) },
+          status: "Pending", decidedBy: ""
+        }).then(function () { toast("Delete request sent to owner ✔"); render(); });
+      });
+    });
+  }
+
+  /* ---------------- orders ----------------
+     An order is a stock request sent to a supplier: pick the
+     store, pick the supplier, list items + quantities, save —
+     then send it straight to the supplier's WhatsApp with one
+     tap. Order numbers are a global sequence from 1001.
+     Visibility: owner & stock see all orders; a manager only
+     their own store's. */
+  function ordersArr() { return db().orders || []; }
+  function canSeeOrder(o) {
+    if (!o) return false;
+    if (isOwner() || isStock()) return true;
+    return o.storeId === myStoreId();
+  }
+  function canActOrder(o) { // mark received: owner, stock, or the order's store manager
+    if (!o) return false;
+    if (isOwner() || isStock()) return true;
+    return o.storeId === myStoreId();
+  }
+  function nextOrderNo() { return 1001 + ordersArr().length; }
+  // The exact text sent to the supplier — plain and complete:
+  // order number, date, store, one line per item.
+  function orderMessage(o) {
+    var lines = [
+      "🛒 *NEW ORDER — Grand Operation*",
+      "Order No: " + o.orderNo + " · Date: " + fmtDate(o.date),
+      "From: " + storeName(o.storeId),
+      ""
+    ];
+    (o.items || []).forEach(function (it) {
+      lines.push("• " + it.name + " × " + formatQty(it.qty));
+    });
+    lines.push("", "Please confirm price & availability. Thank you!");
+    return lines.join("\n");
+  }
+  // Live status line under the order form's supplier field:
+  // the saved WhatsApp number, or a quick-add box when missing.
+  function ordSupWaHtml() {
+    var name = cleanName(state.ordSupplier || "");
+    if (!name) return '<p class="small mut" style="margin:6px 2px 0">Pick a supplier to see its WhatsApp number.</p>';
+    var num = supplierWhatsApp(name);
+    if (num) return '<p class="small" style="margin:6px 2px 0;color:var(--green);font-weight:700">WhatsApp: ' + esc(num) + " ✔</p>";
+    return '<p class="small" style="margin:6px 2px 0;color:var(--amber);font-weight:700">⚠ WhatsApp number not saved for ' + esc(name) + "</p>" +
+      '<div class="sup-edit" style="margin-top:6px"><input class="finput" id="ordWaNum" inputmode="tel" placeholder="WhatsApp e.g. 0821234567">' +
+      '<button class="btn secondary small" id="ordWaSave" type="button">Save Number</button></div>';
+  }
+  function refreshOrdSupWa() {
+    var box = $("#ordSupWa");
+    if (!box) return;
+    box.innerHTML = ordSupWaHtml();
+    var save = $("#ordWaSave");
+    if (save) save.addEventListener("click", function () {
+      var numEl = $("#ordWaNum");
+      readOrderForm();
+      upsertSupplierWhatsApp(state.ordSupplier, numEl ? numEl.value : "").then(function (done) {
+        if (!done) { toast("Enter a valid WhatsApp number"); return; }
+        toast("Supplier WhatsApp saved ✔");
+        refreshOrdSupWa();
+      });
+    });
+  }
+  function orderCardHtml(o) {
+    var wa = supplierWhatsApp(o.supplier);
+    var msg = orderMessage(o);
+    var received = o.status === "Received";
+    var itemsHtml = (o.items || []).map(function (it) {
+      var thumb = itemThumbHtml(it.name);
+      return '<div class="pitem"><span class="ord-item">' + thumb + "<span>" + esc(it.name) + '</span></span><span>× ' + esc(formatQty(it.qty)) + "</span></div>";
+    }).join("");
+    var html = '<div class="list-row pcard">' +
+      '<div class="pcard-top"><span class="pcard-title">🛒 Order #' + esc(o.orderNo) + '</span>' +
+      '<span class="badge ' + (received ? "approved" : "pending") + '">' + (received ? "Received" : "Pending") + "</span></div>" +
+      '<div class="pcard-items">' + itemsHtml + "</div>" +
+      '<div class="pgrid">' +
+      '<div class="pcell"><span class="plabel">Supplier</span><span class="pval">' + esc(o.supplier || "—") + "</span></div>" +
+      '<div class="pcell"><span class="plabel">Store</span><span class="pval">' + esc(storeName(o.storeId)) + "</span></div>" +
+      '<div class="pcell"><span class="plabel">Date</span><span class="pval">' + esc(fmtDate(o.date)) + "</span></div>" +
+      '<div class="pcell"><span class="plabel">Ordered By</span><span class="pval" title="' + esc(o.createdBy || "") + '">' + esc(emailShort(o.createdBy)) + "</span></div>" +
+      (received && o.receivedDate ? '<div class="pcell"><span class="plabel">Received</span><span class="pval">' + esc(fmtDate(o.receivedDate)) + "</span></div>" : "") +
+      (o.sentAt ? '<div class="pcell"><span class="plabel">Sent on WhatsApp</span><span class="pval">✔ ' + esc(fmtDate(o.sentAt)) + "</span></div>" : "") +
+      "</div>";
+    var btns = "";
+    if (wa) {
+      btns += '<a class="btn wa small" style="text-decoration:none" target="_blank" rel="noopener" data-ordsend="' + o.id +
+        '" href="https://wa.me/' + wa + "?text=" + encodeURIComponent(msg) + '">📲 Send on WhatsApp</a>';
+    } else {
+      btns += '<span class="small mut" style="align-self:center">⚠ No WhatsApp number saved for this supplier.</span>';
+    }
+    btns += '<button class="btn secondary small" data-ordcopy="' + o.id + '" type="button">📋 Copy Order</button>';
+    if (!received && canActOrder(o)) {
+      btns += '<button class="btn green small" data-ordrecv="' + o.id + '" type="button">✔ Mark Received</button>';
+    }
+    if (received && isOwner()) {
+      btns += '<button class="btn secondary small" data-ordreopen="' + o.id + '" type="button">↩ Reopen</button>';
+    }
+    if (isOwner()) {
+      btns += state.ordDelConfirm === o.id
+        ? '<button class="btn red small" data-orddel2="' + o.id + '" type="button">⚠ Tap again to delete</button>'
+        : '<button class="btn red small" data-orddel="' + o.id + '" type="button">Delete</button>';
+    }
+    return html + '<div class="btn-row">' + btns + "</div></div>";
+  }
+  function ordersView() {
+    var d = db();
+    if (!state.ordItems.length) state.ordItems = [{ name: "", qty: "" }];
+    var linesHtml = state.ordItems.map(function (it, i) {
+      return '<div class="item-line order-line">' +
+        lineMediaHtml("order", i, it.name) +
+        '<div class="combo"><input class="finput od-name combo-input" data-i="' + i + '" placeholder="Item name" autocomplete="off" value="' + esc(it.name) + '">' +
+        suggestListHtml("odList" + i) + "</div>" +
+        '<input class="finput od-qty" data-i="' + i + '" type="number" min="0" step="any" placeholder="Qty" value="' + esc(it.qty) + '">' +
+        '<button class="icon-btn od-del" data-i="' + i + '" type="button" title="Remove item">×</button></div>';
+    }).join("");
+    var list = ordersArr().filter(canSeeOrder)
+      .sort(function (a, b) { return String(b.createdAt || "").localeCompare(String(a.createdAt || "")); });
+    var html = '<div class="view">' +
+      '<div class="card"><h3>🛒 New Order</h3>' +
+      '<label class="flabel">Store (ordering for)</label>' +
+      ((isOwner() || isStock())
+        ? storePickHtml("ordStore", d.stores, state.ordStore || d.stores[0].id)
+        : '<input class="finput" value="' + esc(storeName(myStoreId())) + '" disabled>') +
+      '<label class="flabel">Supplier</label><div class="combo">' +
+      '<input class="finput combo-input" id="ordSupplier" placeholder="Type supplier name" autocomplete="off" value="' + esc(state.ordSupplier || "") + '">' +
+      suggestListHtml("ordSupplierList") + "</div>" +
+      '<div id="ordSupWa">' + ordSupWaHtml() + "</div>" +
+      '<label class="flabel">Items to Order</label>' +
+      '<div class="line-head order-head" aria-hidden="true"><span></span><span>Item</span><span>Qty</span><span></span></div>' + linesHtml +
+      '<input type="file" id="odImgCam" accept="image/*" capture="environment" style="display:none">' +
+      '<button class="btn secondary small" id="ordAddItem" type="button">+ Add Item</button>' +
+      '<label class="flabel">Date</label><input class="finput" id="ordDate" type="date" value="' + esc(state.ordDate || todayStr()) + '">' +
+      '<div id="ordErr"></div>' +
+      '<div class="btn-row"><button class="btn" id="ordSave">Save Order</button></div></div>' +
+      '<div class="section-title">Orders</div>';
+    if (!list.length) html += '<div class="empty"><span class="big">🛒</span>No orders yet.</div>';
+    html += list.map(orderCardHtml).join("");
+    return html + "</div>";
+  }
+  function readOrderForm() {
+    state.ordItems = state.ordItems.map(function (it, i) {
+      var n = document.querySelector('.od-name[data-i="' + i + '"]');
+      var q = document.querySelector('.od-qty[data-i="' + i + '"]');
+      return { name: n ? n.value : it.name, qty: q ? q.value : it.qty };
+    });
+    if (!state.ordItems.length) state.ordItems = [{ name: "", qty: "" }];
+    var sup = $("#ordSupplier"); if (sup) state.ordSupplier = sup.value;
+    var dt = $("#ordDate"); if (dt) state.ordDate = dt.value;
+    if (document.getElementById("pk-ordStore")) state.ordStore = pickerVals.ordStore;
+    return state.ordItems;
+  }
+  function bindOrders() {
+    bindStorePicker("ordStore", function (v) { readOrderForm(); state.ordStore = v; });
+    var sup = $("#ordSupplier");
+    if (sup) {
+      sup.addEventListener("input", function () {
+        state.ordSupplier = sup.value;
+        refreshOrdSupWa();
+      });
+      bindAutocomplete(sup, $("#ordSupplierList"), supplierNames, function (value) {
+        state.ordSupplier = value;
+        refreshOrdSupWa();
+      });
+    }
+    refreshOrdSupWa();
+    document.querySelectorAll(".od-name").forEach(function (inp) {
+      inp.addEventListener("input", function () {
+        readOrderForm();
+        refreshLineMedia("order", +inp.getAttribute("data-i"));
+      });
+      bindAutocomplete(inp, document.getElementById("odList" + inp.getAttribute("data-i")), itemNames, function () {
+        readOrderForm();
+        refreshLineMedia("order", +inp.getAttribute("data-i"));
+      });
+    });
+    document.querySelectorAll(".od-del").forEach(function (b) {
+      b.addEventListener("click", function () {
+        readOrderForm();
+        state.ordItems.splice(+b.getAttribute("data-i"), 1);
+        if (!state.ordItems.length) state.ordItems = [{ name: "", qty: "" }];
+        render();
+      });
+    });
+    var add = $("#ordAddItem");
+    if (add) add.addEventListener("click", function () {
+      readOrderForm(); state.ordItems.push({ name: "", qty: "" }); render();
+    });
+    var odImg = $("#odImgCam");
+    if (odImg) odImg.addEventListener("change", function () {
+      handleItemImageFile("order", odImg.files && odImg.files[0]);
+      odImg.value = "";
+    });
+    var save = $("#ordSave");
+    if (save) save.addEventListener("click", function () {
+      readOrderForm();
+      var err = $("#ordErr");
+      var supplier = cleanName(state.ordSupplier || "");
+      var items = state.ordItems
+        .filter(function (it) { return cleanName(it.name) && parseFloat(it.qty) > 0; })
+        .map(function (it) { return { name: cleanName(it.name), qty: parseFloat(it.qty) || 0 }; });
+      if (!supplier) { err.innerHTML = '<div class="err">Choose or type the supplier name.</div>'; return; }
+      if (!items.length) { err.innerHTML = '<div class="err">Add at least one item with a quantity.</div>'; return; }
+      var storeId = (isOwner() || isStock()) ? (state.ordStore || db().stores[0].id) : myStoreId();
+      var quickEl = $("#ordWaNum");
+      var quickNum = quickEl ? quickEl.value : "";
+      var pre = quickNum ? upsertSupplierWhatsApp(supplier, quickNum) : ensureSupplierCatalogue(supplier);
+      pre.then(function () {
+        return ensureItemCatalogue(items.map(function (it) { return it.name; }));
+      }).then(function () {
+        return D.add("orders", {
+          orderNo: nextOrderNo(), storeId: storeId, supplier: supplier,
+          items: items, date: state.ordDate || todayStr(), status: "Pending",
+          createdBy: state.user.email, sentAt: "", receivedDate: ""
+        });
+      }).then(function (saved) {
+        state.ordItems = [{ name: "", qty: "" }];
+        state.ordSupplier = ""; state.ordDate = null;
+        toast("Order #" + saved.orderNo + " saved ✔ — send it on WhatsApp below");
+        render();
+      });
+    });
+    document.querySelectorAll("[data-ordsend]").forEach(function (a) {
+      a.addEventListener("click", function () {
+        // Let the wa.me link open; just stamp when it was sent.
+        var id = a.getAttribute("data-ordsend");
+        var o = ordersArr().filter(function (x) { return x.id === id; })[0];
+        if (o && !o.sentAt) D.update("orders", id, { sentAt: todayStr() });
+      });
+    });
+    document.querySelectorAll("[data-ordcopy]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var o = ordersArr().filter(function (x) { return x.id === b.getAttribute("data-ordcopy"); })[0];
+        if (!o) return;
+        var text = orderMessage(o);
+        function done() { toast("Order copied ✔"); }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(done).catch(function () { fallbackCopy(text); done(); });
+        } else { fallbackCopy(text); done(); }
+      });
+    });
+    document.querySelectorAll("[data-ordrecv]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        D.update("orders", b.getAttribute("data-ordrecv"), { status: "Received", receivedDate: todayStr() })
+          .then(function () { toast("Order received ✔"); render(); });
+      });
+    });
+    document.querySelectorAll("[data-ordreopen]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        D.update("orders", b.getAttribute("data-ordreopen"), { status: "Pending", receivedDate: "" })
+          .then(function () { toast("Order reopened"); render(); });
+      });
+    });
+    document.querySelectorAll("[data-orddel]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        state.ordDelConfirm = b.getAttribute("data-orddel"); render();
+      });
+    });
+    document.querySelectorAll("[data-orddel2]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        state.ordDelConfirm = null;
+        D.remove("orders", b.getAttribute("data-orddel2"))
+          .then(function () { toast("Order deleted"); render(); });
+      });
+    });
+  }
+  function fallbackCopy(text) {
+    try {
+      var ta = document.createElement("textarea");
+      ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta); ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+    } catch (e) {}
   }
 
   /* ---------------- owner settings / stores ---------------- */
@@ -1893,6 +2706,22 @@
       '<label class="flabel">PIN for Stock Person (only if new)</label><input class="finput" id="spPin" inputmode="numeric" maxlength="6" placeholder="e.g. 5022">' +
       '<div class="btn-row"><button class="btn" id="spSave">Save Stock Person</button></div>' +
       '<p class="small mut mt">Current stock login: ' + esc(settings.stockEmail || "—") + "</p></div>" +
+
+      '<div class="card"><h3>🏭 Suppliers &amp; WhatsApp</h3>' +
+      '<p class="small mut">Orders are sent to the supplier on WhatsApp — keep these numbers saved. Local numbers (082...) are converted to 27... automatically.</p>' +
+      (d.suppliers || []).map(function (s) {
+        var nm = catalogueRecordName(s);
+        var num = normWhatsApp(s.whatsapp);
+        return '<div class="sup-row"><div class="sup-info"><span class="sup-name">' + esc(nm) + '</span>' +
+          '<span class="sup-num">' + (num ? "WhatsApp: " + esc(num) + " ✔" : "⚠ WhatsApp number not saved") + "</span></div>" +
+          '<div class="sup-edit"><input class="finput" data-supwa="' + s.id + '" inputmode="tel" placeholder="e.g. 0821234567" value="' + esc(s.whatsapp || "") + '">' +
+          '<button class="btn secondary small" data-supsave="' + s.id + '" type="button">Save</button></div></div>';
+      }).join("") +
+      '<label class="flabel">Add New Supplier</label>' +
+      '<input class="finput" id="supNewName" placeholder="Supplier name">' +
+      '<label class="flabel">WhatsApp Number</label>' +
+      '<input class="finput" id="supNewWa" inputmode="tel" placeholder="e.g. 0821234567">' +
+      '<div id="supErr"></div><div class="btn-row"><button class="btn" id="supAdd">Add Supplier</button></div></div>' +
 
       '<div class="card"><h3>📊 Data</h3>' +
       '<div class="btn-row"><button class="btn green" id="setExport">⬇ Download / Export (Excel or PDF)</button></div>' +
@@ -1940,6 +2769,26 @@
       else { toast("New stock person needs a 4–6 digit PIN"); return; }
       job.then(function () { return D.saveSettings({ stockEmail: email }); })
         .then(function () { toast("Stock person saved ✔"); render(); });
+    });
+    document.querySelectorAll("[data-supsave]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var id = b.getAttribute("data-supsave");
+        var inp = document.querySelector('[data-supwa="' + id + '"]');
+        var num = normWhatsApp(inp ? inp.value : "");
+        if (!num) { toast("Enter a valid WhatsApp number"); return; }
+        D.update("suppliers", id, { whatsapp: num }).then(function () {
+          toast("Supplier WhatsApp saved ✔"); render();
+        });
+      });
+    });
+    var supAdd = $("#supAdd");
+    if (supAdd) supAdd.addEventListener("click", function () {
+      var name = cleanName($("#supNewName").value);
+      var num = normWhatsApp($("#supNewWa").value);
+      if (!name) { $("#supErr").innerHTML = '<div class="err">Enter the supplier name.</div>'; return; }
+      if (supplierRecord(name)) { $("#supErr").innerHTML = '<div class="err">That supplier already exists — just update its number above.</div>'; return; }
+      D.add("suppliers", { name: name, whatsapp: num, addedBy: state.user.email })
+        .then(function () { toast("Supplier added ✔"); render(); });
     });
     $("#setExport").addEventListener("click", openExportModal);
     var reset = $("#setReset");
@@ -2073,13 +2922,14 @@
         money = [10];
       }
       if (sec.key === "stock") {
-        aoa = [["Store", "Item", "In", "Out", "Left"]];
+        aoa = [["Store", "Item", "In", "Packed", "Sold", "Left", "Avg Rate", "Stock Value"]];
         expStores(scope).forEach(function (s) {
-          D.computeStock(d, s.id).forEach(function (r) {
-            aoa.push([s.name, r.name, r.inQty, r.outQty, r.left]);
+          stockDetail(s.id).forEach(function (r) {
+            aoa.push([s.name, r.name, r.inQty, r.packedQty, r.soldQty, r.left,
+              Math.round(r.avgRate * 100) / 100, Math.round(r.stockValue * 100) / 100]);
           });
         });
-        money = [];
+        money = [6, 7];
       }
       out.push({ key: sec.key, title: sec.label, sheet: sec.sheet, aoa: aoa, money: money });
     });
@@ -2430,11 +3280,44 @@
     buildExportData: buildExportData,
     buildExcelWorkbook: buildExcelWorkbook,
     reportHtml: reportHtml,
-    EXPORT_SECTIONS: EXPORT_SECTIONS
+    EXPORT_SECTIONS: EXPORT_SECTIONS,
+    // The photo attach flow (FileReader + canvas) cannot run under
+    // jsdom, so the harness drives these directly instead.
+    applyItemImage: applyItemImage,
+    orderMessage: orderMessage,
+    normWhatsApp: normWhatsApp,
+    itemImage: itemImage,
+    stockDetail: stockDetail,
+    supplierPurchases: supplierPurchases
   };
+
+  /* Item-line photo controls work by delegation: the 📷 buttons
+     and catalogue thumbnails are re-created on every render, so
+     one document-level listener handles them all. */
+  function bindItemMediaDelegation() {
+    document.addEventListener("click", function (e) {
+      var el = e.target;
+      if (!el || !el.closest) return;
+      var pick = el.closest("[data-imgpick]");
+      if (pick) {
+        var parts = pick.getAttribute("data-imgpick").split(":");
+        state.imgPick = { form: parts[0], index: +parts[1] };
+        var inputId = { bill: "biImgCam", box: "bxImgCam", order: "odImgCam" }[parts[0]];
+        var inp = inputId ? document.getElementById(inputId) : null;
+        if (inp) inp.click();
+        return;
+      }
+      var th = el.closest("[data-itemthumb]");
+      if (th) {
+        var url = itemImage(th.getAttribute("data-itemthumb"));
+        if (url) openLightbox(url);
+      }
+    });
+  }
 
   /* ---------------- boot ---------------- */
   function boot() {
+    bindItemMediaDelegation();
     D.init().then(function () {
       restoreSession();
       render();

@@ -109,12 +109,26 @@ label.flabel:first-child{margin-top:0}
 textarea.finput{resize:vertical; min-height:64px}
 .item-line{display:grid; grid-template-columns:1fr 64px 92px 34px; gap:7px; margin-bottom:8px; align-items:center}
 .item-line .finput{padding:9px 10px; min-width:0}
-.bill-line{grid-template-columns:minmax(0,1fr) 58px 76px 72px 34px}
-.box-line{grid-template-columns:minmax(0,1fr) 84px 34px}
-.line-head{display:grid; grid-template-columns:minmax(0,1fr) 58px 76px 72px 34px; gap:7px;
+.bill-line{grid-template-columns:44px minmax(0,1fr) 58px 76px 72px 34px}
+.box-line{grid-template-columns:44px minmax(0,1fr) 84px 34px}
+.order-line{grid-template-columns:44px minmax(0,1fr) 84px 34px}
+.line-head{display:grid; grid-template-columns:44px minmax(0,1fr) 58px 76px 72px 34px; gap:7px;
   padding:0 1px 4px; font-size:10.5px; font-weight:800; letter-spacing:.7px;
   text-transform:uppercase; color:var(--muted)}
-.line-head.box-head{grid-template-columns:minmax(0,1fr) 84px 34px}
+.line-head.box-head{grid-template-columns:44px minmax(0,1fr) 84px 34px}
+.line-head.order-head{grid-template-columns:44px minmax(0,1fr) 84px 34px}
+/* Item photo: catalogue thumbnail + attach/change button on lines */
+.line-media{display:flex; align-items:center; gap:4px; min-width:0}
+.item-thumb{width:36px; height:36px; object-fit:cover; border-radius:9px; flex:0 0 auto;
+  border:1.5px solid #e2e4f0; background:#eef2ff; cursor:pointer; display:block}
+.item-thumb:active{transform:scale(.94)}
+.img-btn{border:none; background:#eef2ff; border-radius:9px; width:32px; height:36px;
+  font-size:15px; flex:0 0 auto; padding:0}
+.img-btn:active{transform:scale(.94)}
+.stock-item{display:inline-flex; align-items:center; gap:8px}
+.stock-item .item-thumb{width:32px; height:32px}
+.ord-item{display:inline-flex; align-items:center; gap:8px; min-width:0}
+.ord-item .item-thumb{width:30px; height:30px}
 .line-total{min-width:0; padding:10px 8px; border:1.5px solid #e2e4f0; border-radius:11px;
   background:#eef2ff; color:var(--deep); font-weight:800; font-size:13.5px; text-align:right;
   white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
@@ -189,6 +203,26 @@ table.stock th:first-child{text-align:left}
 table.stock td{padding:9px 6px; border-bottom:1px solid #f0f0f6; text-align:right; font-weight:600}
 table.stock td:first-child{text-align:left; font-weight:700}
 td.left-neg{color:var(--red); font-weight:800}
+.stock-wrap{overflow-x:auto}
+.cell-sub{font-size:11px; color:var(--muted); font-weight:600; margin-top:2px}
+.link-btn{background:none; border:none; padding:0; font:inherit; font-size:11.5px; font-weight:700;
+  color:var(--indigo); cursor:pointer}
+tr.sk-detail-row td{text-align:left; background:#fafaff; font-weight:500}
+.sk-detail{padding:4px 2px 8px}
+.sk-sub{font-size:11px; letter-spacing:.7px; text-transform:uppercase; color:var(--muted);
+  font-weight:800; margin:12px 0 5px}
+.sk-sub:first-child{margin-top:2px}
+.mv-row{display:flex; align-items:center; gap:10px; flex-wrap:wrap; font-size:13px; padding:4px 0;
+  border-bottom:1px dashed #ececf4}
+.mv-row .mv-note{color:var(--muted); font-size:12px; margin-left:auto}
+.sk-filter{display:flex; gap:10px; align-items:flex-end; flex-wrap:wrap; margin-bottom:10px}
+.sk-filter label{flex:1; min-width:130px; font-size:11px; letter-spacing:.7px; text-transform:uppercase;
+  color:var(--muted); font-weight:800}
+.sk-filter .finput{margin-top:4px}
+.sk-totals{display:flex; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-top:12px;
+  padding:10px 12px; background:#f4f2ff; border-radius:10px; font-size:13.5px}
+.sale-form{display:flex; gap:8px; flex-wrap:wrap; align-items:center}
+.sale-form .finput{flex:1; min-width:110px}
 
 /* ---------- Misc ---------- */
 .empty{text-align:center; color:var(--muted); padding:26px 10px; font-size:14px}
@@ -302,6 +336,28 @@ td.left-neg{color:var(--red); font-weight:800}
 .ft-val{display:block; font-size:15.5px; font-weight:800; margin-top:2px; white-space:nowrap}
 @media (max-width:480px){.flow-totals{grid-template-columns:1fr 1fr}}
 .courier-card h3{margin-bottom:8px}
+
+/* ---------- Suppliers (Settings) ---------- */
+.sup-row{padding:10px 0; border-bottom:1px solid #f0f0f6}
+.sup-row:last-of-type{border-bottom:none}
+.sup-info{display:flex; justify-content:space-between; gap:10px; align-items:baseline; flex-wrap:wrap}
+.sup-name{font-weight:700; font-size:14.5px}
+.sup-num{font-size:12.5px; color:var(--muted); font-weight:600}
+.sup-edit{display:flex; gap:8px; margin-top:7px}
+.sup-edit .finput{flex:1}
+.sup-edit .btn{flex:0 0 auto}
+
+/* ---------- Reminders (Home) ---------- */
+.remind-card h3{margin-bottom:10px}
+.remind-row{display:flex; align-items:center; gap:10px; width:100%; text-align:left;
+  border:1.5px solid #fde68a; background:#fffbeb; border-radius:12px;
+  padding:11px 13px; margin-bottom:8px; font-size:14px; font-weight:600; color:var(--ink)}
+.remind-row:last-child{margin-bottom:0}
+.remind-row:active{transform:scale(.985)}
+.remind-row .ric{font-size:18px; flex:0 0 auto}
+.remind-row .rgo{margin-left:auto; color:var(--muted); font-weight:800}
+.remind-ok{background:#d1fae5; border:1.5px solid #6ee7b7; color:#065f46; border-radius:12px;
+  padding:11px 13px; font-size:14px; font-weight:700}
 
 /* ---------- Print report (PDF export) ---------- */
 #printReport{display:none}
