@@ -1843,13 +1843,152 @@
     });
   }
 
-  /* ---------------- export: Excel / CSV ---------------- */
+  /* ---------------- export: Excel / CSV ----------------
+     Preferred path: ExcelJS (lazy-loaded from CDN) so the sheet
+     is properly styled — title rows, BOLD white-on-purple header,
+     bordered cells, "R 1,234" money format, BOLD totals, frozen
+     header and auto-filter. If ExcelJS can't load, fall back to
+     the plain SheetJS export, then to CSV — export never breaks. */
   function exportFileBase(scope) {
     var label = scope === "ALL" ? "All_Stores" : storeName(scope).replace(/[^\w]+/g, "_");
     return "GrandOps_" + label + "_" + todayStr();
   }
-  function downloadExcel(sections, scope) {
-    var fname = exportFileBase(scope);
+  function saveBlob(blob, filename) {
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = filename; a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+  }
+  var _excelJsPromise = null;
+  function loadExcelJS() {
+    if (typeof ExcelJS !== "undefined") return Promise.resolve(true);
+    if (_excelJsPromise) return _excelJsPromise;
+    var urls = [
+      "https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js",
+      "https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"
+    ];
+    _excelJsPromise = urls.reduce(function (chain, url) {
+      return chain.then(function (ok) {
+        if (ok) return true;
+        return new Promise(function (resolve) {
+          var s = document.createElement("script");
+          var done = false;
+          var timer = setTimeout(function () { if (!done) { done = true; resolve(false); } }, 10000);
+          s.src = url;
+          s.onload = function () { if (!done) { done = true; clearTimeout(timer); resolve(typeof ExcelJS !== "undefined"); } };
+          s.onerror = function () { if (!done) { done = true; clearTimeout(timer); resolve(false); } };
+          document.head.appendChild(s);
+        });
+      });
+    }, Promise.resolve(false)).then(function (ok) {
+      if (!ok) _excelJsPromise = null; // allow a retry on the next export
+      return ok;
+    });
+    return _excelJsPromise;
+  }
+  function colLetter(n) { // 1 -> A, 27 -> AA
+    var s = "";
+    while (n > 0) { var m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); }
+    return s;
+  }
+  /* Builds a styled ExcelJS Workbook from buildExportData() output.
+     Layout per sheet: row 1 title (merged), row 2 generated line,
+     row 3 header, data from row 4. Returns the Workbook. */
+  function buildExcelWorkbook(sections, scope) {
+    var scopeLabel = scope === "ALL" ? "All Stores" : storeName(scope);
+    var byLine = state.user ? (" · By " + state.user.email + " (" + roleLabel(state.user.role) + ")") : "";
+    var PURPLE = "FF4C1D95", LIGHT = "FFF5F3FF", GREYLINE = "FFD9D9D9";
+    var thin = { style: "thin", color: { argb: GREYLINE } };
+    var cellBorder = { top: thin, left: thin, bottom: thin, right: thin };
+    var wb = new ExcelJS.Workbook();
+    wb.creator = "Grand Operation";
+    wb.created = new Date();
+    sections.forEach(function (s) {
+      var ws = wb.addWorksheet(s.sheet.slice(0, 31));
+      var headers = s.aoa[0] || [];
+      var ncols = Math.max(headers.length, 1);
+      var lastCol = colLetter(ncols);
+      // Title + generated line
+      ws.mergeCells("A1:" + lastCol + "1");
+      var t = ws.getCell("A1");
+      t.value = "GRAND OPERATION — " + s.title + " · " + scopeLabel;
+      t.font = { name: "Calibri", size: 14, bold: true, color: { argb: PURPLE } };
+      t.alignment = { vertical: "middle" };
+      ws.getRow(1).height = 24;
+      ws.mergeCells("A2:" + lastCol + "2");
+      var g = ws.getCell("A2");
+      g.value = "Generated: " + fmtDate(todayStr()) + byLine;
+      g.font = { name: "Calibri", size: 10, italic: true, color: { argb: "FF666666" } };
+      g.alignment = { vertical: "middle" };
+      ws.getRow(2).height = 16;
+      // Header row (row 3): BOLD white on purple
+      var hr = ws.getRow(3);
+      headers.forEach(function (h, i) {
+        var c = hr.getCell(i + 1);
+        c.value = h;
+        c.font = { name: "Calibri", size: 11, bold: true, color: { argb: "FFFFFFFF" } };
+        c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: PURPLE } };
+        c.alignment = { vertical: "center", wrapText: true };
+        c.border = cellBorder;
+      });
+      hr.height = 20;
+      // Data rows (from row 4)
+      var dataRows = s.aoa.slice(1);
+      if (!dataRows.length) {
+        var nc = ws.getCell("A4");
+        nc.value = "No records.";
+        nc.font = { name: "Calibri", size: 11, italic: true, color: { argb: "FF888888" } };
+        dataRows = [];
+      }
+      dataRows.forEach(function (row, r) {
+        var xr = ws.getRow(4 + r);
+        var isTotal = row[0] === "TOTAL";
+        for (var i = 0; i < ncols; i++) {
+          var c = xr.getCell(i + 1);
+          var v = row[i];
+          c.value = (v === undefined ? null : v);
+          c.font = { name: "Calibri", size: 11, bold: !!isTotal };
+          if (typeof v === "number" && s.money.indexOf(i) >= 0) {
+            c.numFmt = '"R" #,##0.##';
+            c.alignment = { horizontal: "right", vertical: "top" };
+          } else if (typeof v === "number") {
+            c.alignment = { horizontal: "right", vertical: "top" };
+          } else {
+            c.alignment = { vertical: "top", wrapText: true };
+          }
+          if (isTotal) {
+            c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: LIGHT } };
+            c.border = {
+              top: { style: "medium", color: { argb: PURPLE } },
+              left: thin, right: thin,
+              bottom: { style: "double", color: { argb: PURPLE } }
+            };
+          } else {
+            c.border = cellBorder;
+          }
+        }
+      });
+      // Column widths from content (clamped so nothing is cramped or huge)
+      for (var ci = 0; ci < ncols; ci++) {
+        var maxLen = String(headers[ci] || "").length;
+        dataRows.forEach(function (row) {
+          var v = row[ci];
+          if (v == null) return;
+          var len = (typeof v === "number")
+            ? String(Math.round(v)).length + (s.money.indexOf(ci) >= 0 ? 4 : 1)
+            : String(v).length;
+          if (len > maxLen) maxLen = len;
+        });
+        ws.getColumn(ci + 1).width = Math.min(42, Math.max(11, maxLen + 2));
+      }
+      // Freeze title + header, filter on the header row
+      ws.views = [{ state: "frozen", ySplit: 3, topLeftCell: "A4", activeCell: "A4" }];
+      if (headers.length) ws.autoFilter = "A3:" + lastCol + "3";
+      ws.pageSetup = { orientation: "landscape", fitToWidth: 1, fitToHeight: 0, fitToPage: true };
+    });
+    return wb;
+  }
+  function downloadExcelPlain(sections, fname) {
     if (typeof XLSX !== "undefined") {
       var wb = XLSX.utils.book_new();
       sections.forEach(function (s) {
@@ -1867,39 +2006,72 @@
           }).join(",");
         }).join("\n");
       }).join("\n\n");
-      var a = document.createElement("a");
-      a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
-      a.download = fname + ".csv"; a.click();
-      setTimeout(function () { URL.revokeObjectURL(a.href); }, 2000);
+      saveBlob(new Blob([csv], { type: "text/csv" }), fname + ".csv");
       toast("Downloaded as CSV (Excel-compatible)");
     }
+  }
+  function downloadExcel(sections, scope) {
+    var fname = exportFileBase(scope);
+    loadExcelJS().then(function (ok) {
+      if (!ok) { downloadExcelPlain(sections, fname); return; }
+      var wb;
+      try { wb = buildExcelWorkbook(sections, scope); }
+      catch (e) { downloadExcelPlain(sections, fname); return; }
+      wb.xlsx.writeBuffer().then(function (buf) {
+        saveBlob(new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), fname + ".xlsx");
+        toast("Excel downloaded ✔");
+      }).catch(function () { downloadExcelPlain(sections, fname); });
+    }).catch(function () { downloadExcelPlain(sections, fname); });
   }
 
   /* ---------------- export: PDF (printable report) ---------------- */
   function reportHtml(sections, scope) {
     var scopeLabel = scope === "ALL" ? "All Stores" : storeName(scope);
+    var byLine = state.user ? esc(state.user.email) + " (" + roleLabel(state.user.role) + ")" : "—";
     var html = '<div class="rep">' +
-      '<div class="rep-head"><div class="rep-title">Grand Operation — Ship 2 Grow</div>' +
-      '<div class="rep-sub">Export Report</div>' +
-      '<div class="rep-meta">Store: <b>' + esc(scopeLabel) + "</b> · Generated on " + fmtDate(todayStr()) +
-      " · By " + esc(state.user.email) + " (" + roleLabel(state.user.role) + ") · All records</div></div>";
+      '<div class="rep-head">' +
+        '<div class="rep-band"><div class="rep-title">GRAND OPERATION</div>' +
+        '<div class="rep-sub">Ship 2 Grow · Export Report</div></div>' +
+        '<div class="rep-meta">' +
+          '<div><span>Store</span><b>' + esc(scopeLabel) + "</b></div>" +
+          '<div><span>Generated</span><b>' + fmtDate(todayStr()) + "</b></div>" +
+          '<div><span>Exported by</span><b>' + byLine + "</b></div>" +
+          '<div><span>Sections</span><b>' + sections.length + "</b></div>" +
+        "</div>" +
+      "</div>";
     sections.forEach(function (s) {
-      html += '<h4 class="rep-h">' + esc(s.title) + "</h4>";
-      if (s.aoa.length <= 1) { html += '<p class="rep-empty">No records.</p>'; return; }
+      var dataRows = s.aoa.slice(1);
+      var recCount = dataRows.filter(function (r) { return r[0] !== "TOTAL"; }).length;
+      html += '<div class="rep-sec"><h4 class="rep-h">' + esc(s.title) +
+        ' <span class="rep-cnt">' + recCount + (recCount === 1 ? " record" : " records") + "</span></h4>";
+      if (!dataRows.length) { html += '<p class="rep-empty">No records.</p></div>'; return; }
       html += '<table class="rep-table"><thead><tr>' +
-        s.aoa[0].map(function (h) { return "<th>" + esc(h) + "</th>"; }).join("") +
+        s.aoa[0].map(function (h, i) {
+          return '<th' + (s.money.indexOf(i) >= 0 ? ' class="num"' : "") + ">" + esc(h) + "</th>";
+        }).join("") +
         "</tr></thead><tbody>";
-      s.aoa.slice(1).forEach(function (row) {
+      dataRows.forEach(function (row) {
         html += "<tr" + (row[0] === "TOTAL" ? ' class="rep-total"' : "") + ">" + row.map(function (c, i) {
-          var v = (typeof c === "number" && s.money.indexOf(i) >= 0) ? fmtR(c) : c;
-          return "<td>" + esc(v == null ? "" : v) + "</td>";
+          var isMoney = typeof c === "number" && s.money.indexOf(i) >= 0;
+          var v = isMoney ? fmtR(c) : c;
+          return '<td' + (isMoney || typeof c === "number" ? ' class="num"' : "") + ">" + esc(v == null ? "" : v) + "</td>";
         }).join("") + "</tr>";
       });
-      html += "</tbody></table>";
+      html += "</tbody></table></div>";
     });
-    html += '<div class="rep-foot">Grand Operation — Ship 2 Grow · Generated from the Grand Operation app</div></div>';
+    html += '<div class="rep-foot">Grand Operation · Ship 2 Grow — generated from the Grand Operation app · ' +
+      fmtDate(todayStr()) + "</div></div>";
     return html;
   }
+
+  /* Test/debug hook: lets the jsdom harness exercise the export
+     builders directly (not used by the app UI). */
+  window.GOExport = {
+    buildExportData: buildExportData,
+    buildExcelWorkbook: buildExcelWorkbook,
+    reportHtml: reportHtml,
+    EXPORT_SECTIONS: EXPORT_SECTIONS
+  };
 
   /* ---------------- boot ---------------- */
   function boot() {
