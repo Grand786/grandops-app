@@ -87,6 +87,7 @@
     return {
       users: users, stores: stores, suppliers: suppliers, funds: funds,
       purchases: purchases, transfers: [], requests: [], dues: [], boxes: boxes,
+      flows: [],
       settings: { stockEmail: "bula16022008@gmail.com" }
     };
   }
@@ -176,6 +177,8 @@
       } else {
         this._db = seedData(); // node / non-browser (tests)
       }
+      // Migration: databases saved before waybills/flows existed.
+      if (!Array.isArray(this._db.flows)) { this._db.flows = []; this._save(); }
       return Promise.resolve();
     },
     _save: function () {
@@ -234,7 +237,7 @@
     },
     _loadAll: function () {
       var self = this, colls = ["users", "stores", "suppliers", "funds", "purchases",
-        "transfers", "requests", "dues", "boxes"];
+        "transfers", "requests", "dues", "boxes", "flows"];
       var cache = { settings: { stockEmail: "bula16022008@gmail.com" } };
       var jobs = colls.map(function (c) {
         return self._fs.collection(c).get().then(function (snap) {
@@ -248,7 +251,7 @@
     },
     _seedRemote: function () {
       var self = this, seed = seedData(), batch = this._fs.batch();
-      ["users", "stores", "suppliers", "funds", "purchases", "transfers", "requests", "dues", "boxes"]
+      ["users", "stores", "suppliers", "funds", "purchases", "transfers", "requests", "dues", "boxes", "flows"]
         .forEach(function (c) {
           seed[c].forEach(function (rec) {
             var copy = Object.assign({}, rec), id = copy.id; delete copy.id;

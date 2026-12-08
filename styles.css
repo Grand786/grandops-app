@@ -254,6 +254,21 @@ td.left-neg{color:var(--red); font-weight:800}
 .exp-check.all{background:#eef2ff; border-color:#c7d2fe}
 .exp-check.off{opacity:.45; cursor:not-allowed}
 
+/* ---------- Flows / waybills ---------- */
+.btn[disabled]{opacity:.45; box-shadow:none; pointer-events:none}
+.flow-new{margin-bottom:4px}
+.flow-card{cursor:pointer; transition:transform .12s ease}
+.flow-card:active{transform:scale(.985)}
+.flow-card.hl{border:1.5px solid var(--violet); box-shadow:0 0 0 3px rgba(124,58,237,.18), var(--shadow)}
+.draft-card{border:1.5px dashed var(--gold); background:#fffbeb}
+.draft-panel{background:#eef2ff; border:1.5px solid #c7d2fe; border-radius:12px;
+  padding:11px 13px; margin-bottom:6px}
+.draft-head{font-size:14px; margin-bottom:4px}
+.draft-row{display:flex; justify-content:space-between; align-items:center; gap:10px;
+  padding:6px 0; border-bottom:1px dashed #c7d2fe; font-size:13.5px; font-weight:600}
+.draft-row:last-child{border-bottom:none; padding-bottom:0}
+.draft-x{width:30px; height:30px; flex:0 0 auto; font-size:13px}
+
 /* ---------- Print report (PDF export) ---------- */
 #printReport{display:none}
 @media print{

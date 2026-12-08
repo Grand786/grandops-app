@@ -20,6 +20,8 @@
     payMode: "Cash",
     billItems: [{ name: "", qty: "", amount: "" }],
     boxWarn: null,        // {items:[...]} pending box confirmation
+    flowOpenId: null,     // flow (waybill) whose detail is open in the Boxes tab
+    flowJustMade: null,   // id of the most recently completed flow (highlighted in the list)
     reqPanel: null,       // {type, coll, recordId, label}
     exportOpen: false,    // export/download modal visibility
     exp: null,            // {storeId, format, sel:{key:bool}} while modal is open
@@ -252,7 +254,7 @@
   function bindShell() {
     document.querySelectorAll("[data-nav]").forEach(function (b) {
       b.addEventListener("click", function () {
-        state.view = b.getAttribute("data-nav"); state.reqPanel = null; render();
+        state.view = b.getAttribute("data-nav"); state.reqPanel = null; state.flowOpenId = null; render();
         window.scrollTo(0, 0);
       });
     });
@@ -1026,9 +1028,177 @@
     });
   }
 
+  /* ---------------- flows / waybills ----------------
+     Boxes shipped together form one FLOW (waybill). A flow is
+     built as a DRAFT: boxes are saved one by one with the draft's
+     id in their flowId, then "Make Flow" stamps the flow with a
+     number (FLOW-YYMMDD-NN) and marks it done. The draft is a
+     normal record in the flows collection, so it survives reloads
+     and syncs like everything else. Boxes without a flowId are
+     loose boxes, exactly as before. */
+  function flowsArr() { return db().flows || []; }
+  function flowById(id) { return flowsArr().filter(function (f) { return f.id === id; })[0] || null; }
+  function draftFlow() { return flowsArr().filter(function (f) { return f.status === "draft"; })[0] || null; }
+  function flowBoxes(flowId) {
+    return db().boxes.filter(function (b) { return b.flowId === flowId; })
+      .sort(function (a, b) { return String(a.createdAt).localeCompare(String(b.createdAt)); });
+  }
+  function flowNoOf(box) {
+    if (!box || !box.flowId) return "";
+    var f = flowById(box.flowId);
+    return f && f.flowNo ? f.flowNo : "";
+  }
+  function canFlow() { return isOwner() || isStock(); }
+  function fmtKg(n) { return String(Math.round((+n || 0) * 10) / 10); }
+  function flowStats(boxes) {
+    var weight = 0, items = 0, storeIds = [];
+    boxes.forEach(function (b) {
+      weight += +b.weightKg || 0;
+      D.parseBoxItems(b.items).forEach(function (it) { items += +it.qty || 0; });
+      if (storeIds.indexOf(b.storeId) < 0) storeIds.push(b.storeId);
+    });
+    return { count: boxes.length, weight: weight, items: items, storeIds: storeIds };
+  }
+  // FLOW-YYMMDD-NN — NN counts the flows already numbered that day.
+  function makeFlowNo(d) {
+    d = d || new Date();
+    function p(n) { return String(n).padStart(2, "0"); }
+    var prefix = "FLOW-" + String(d.getFullYear()).slice(2) + p(d.getMonth() + 1) + p(d.getDate()) + "-";
+    var used = flowsArr().filter(function (f) { return f.flowNo && f.flowNo.indexOf(prefix) === 0; }).length;
+    return prefix + p(used + 1);
+  }
+
+  // Labelled-grid card for one box (flow detail) — same visual
+  // language as the purchase card (.pcard / .pgrid).
+  function boxCardHtml(b) {
+    function cell(label, valueHtml) {
+      return '<div class="pcell"><span class="plabel">' + label + '</span><span class="pval">' + valueHtml + "</span></div>";
+    }
+    var items = D.parseBoxItems(b.items);
+    var itemsHtml = items.length
+      ? '<div class="pcard-items">' + items.map(function (i) {
+          return '<div class="pitem"><span>' + esc(i.name) + '</span><span>× ' + esc(i.qty) + "</span></div>";
+        }).join("") + "</div>"
+      : "";
+    return '<div class="list-row pcard">' +
+      '<div class="pcard-top"><span class="pcard-title">📦 Box ' + esc(b.boxNo || "· " + fmtDate(b.date)) + '</span>' +
+      '<span class="pcard-amt">' + esc(fmtKg(b.weightKg)) + " kg</span></div>" +
+      '<div class="pgrid">' +
+      cell("Box No", esc(b.boxNo || "—")) +
+      cell("Weight", esc(fmtKg(b.weightKg)) + " kg") +
+      cell("Dimensions", esc(b.length) + "×" + esc(b.width) + "×" + esc(b.height) + " cm") +
+      cell("Store", esc(storeName(b.storeId))) +
+      cell("Date", esc(fmtDate(b.date))) +
+      cell("Packed By", '<span title="' + esc(b.packedBy || "") + '">' + esc(emailShort(b.packedBy)) + "</span>") +
+      "</div>" + itemsHtml + "</div>";
+  }
+
+  function flowCardHtml(f) {
+    var boxes = flowBoxes(f.id);
+    var st = flowStats(boxes);
+    var stores = st.storeIds.map(function (id) { return storeName(id); }).join(", ") || "—";
+    return '<div class="list-row flow-card' + (state.flowJustMade === f.id ? " hl" : "") + '" data-flowopen="' + f.id + '">' +
+      '<div class="lr-top"><span class="lr-title">🚚 ' + esc(f.flowNo) + '</span>' +
+      '<span class="lr-amt">' + st.count + (st.count === 1 ? " box" : " boxes") + "</span></div>" +
+      '<div class="lr-sub">' + esc(fmtDate(f.date)) + " · " + esc(stores) +
+      "\n" + esc(fmtKg(st.weight)) + " kg total · " + st.items + " items" +
+      "\nBy " + esc(f.createdBy || "") + "</div>" +
+      '<div class="small mut" style="margin-top:6px">Tap to see the boxes inside →</div></div>';
+  }
+
+  function draftCardHtml(dr) {
+    var boxes = flowBoxes(dr.id);
+    var st = flowStats(boxes);
+    var html = '<div class="list-row draft-card">' +
+      '<div class="lr-top"><span class="lr-title">📝 Draft Flow</span>' +
+      '<span class="lr-amt">' + st.count + (st.count === 1 ? " box" : " boxes") + " · " + esc(fmtKg(st.weight)) + " kg</span></div>" +
+      '<div class="lr-sub">Started by ' + esc(dr.createdBy || "") + " · " + esc(fmtDate(dr.date)) +
+      "\nNot a waybill yet — add the boxes, then tap Make Flow.</div>";
+    if (canFlow()) {
+      html += '<div class="btn-row">' +
+        '<button class="btn secondary small" id="flResume">Resume</button>' +
+        '<button class="btn green small" id="flMake2"' + (st.count ? "" : " disabled") + ">✓ Make Flow</button>" +
+        '<button class="btn red small" id="flDiscard">Discard</button></div>';
+    }
+    return html + "</div>";
+  }
+
+  // Running summary shown inside the Pack a Box form while a
+  // draft flow is being built.
+  function draftPanelHtml(dr) {
+    var boxes = flowBoxes(dr.id);
+    var st = flowStats(boxes);
+    var rows = boxes.map(function (b) {
+      return '<div class="draft-row"><span>📦 Box ' + esc(b.boxNo || "· " + fmtDate(b.date)) + " — " + esc(fmtKg(b.weightKg)) + " kg</span>" +
+        '<button type="button" class="icon-btn draft-x" data-draftdel="' + b.id + '" aria-label="Remove box from draft">✕</button></div>';
+    }).join("");
+    return '<div class="draft-panel"><div class="draft-head">📝 Draft Flow — <b>' + st.count +
+      (st.count === 1 ? " box" : " boxes") + "</b> · <b>" + esc(fmtKg(st.weight)) + " kg</b> total</div>" +
+      (rows || '<div class="small mut">No boxes yet — fill the form and tap “Save Box &amp; Add Another”.</div>') +
+      "</div>";
+  }
+
+  function flowDetailView(f) {
+    var boxes = flowBoxes(f.id);
+    var st = flowStats(boxes);
+    function cell(label, valueHtml) {
+      return '<div class="pcell"><span class="plabel">' + label + '</span><span class="pval">' + valueHtml + "</span></div>";
+    }
+    var stores = st.storeIds.map(function (id) { return storeName(id); }).join(", ") || "—";
+    var html = '<div class="view">' +
+      '<button class="btn secondary small" id="flBack">← Back to Boxes</button>' +
+      '<div class="card" style="margin-top:12px"><h3>🚚 ' + esc(f.flowNo) + "</h3>" +
+      '<div class="pcard-meta"><span class="badge approved">Waybill</span>' +
+      '<span class="badge grey">' + esc(fmtDate(f.date)) + "</span></div>" +
+      '<div class="pgrid">' +
+      cell("Stores", esc(stores)) +
+      cell("Boxes", String(st.count)) +
+      cell("Total Weight", esc(fmtKg(st.weight)) + " kg") +
+      cell("Total Items", String(st.items)) +
+      cell("Created By", '<span title="' + esc(f.createdBy || "") + '">' + esc(emailShort(f.createdBy)) + "</span>") +
+      cell("Date", esc(fmtDate(f.date))) +
+      "</div></div>" +
+      '<div class="section-title">Boxes in this Flow</div>';
+    if (!boxes.length) html += '<div class="empty"><span class="big">🧰</span>No boxes in this flow.</div>';
+    html += boxes.map(boxCardHtml).join("");
+    return html + "</div>";
+  }
+
+  function makeFlow() {
+    var dr = draftFlow();
+    if (!dr) return;
+    var boxes = flowBoxes(dr.id);
+    if (!boxes.length) { toast("Add at least one box first"); return; }
+    var no = makeFlowNo(new Date());
+    D.update("flows", dr.id, { status: "done", flowNo: no, date: todayStr() }).then(function () {
+      state.flowJustMade = dr.id;
+      state.flowOpenId = dr.id;
+      toast("Flow " + no + " created ✔");
+      render();
+      window.scrollTo(0, 0);
+    });
+  }
+  function discardDraft() {
+    var dr = draftFlow();
+    if (!dr) return;
+    var boxes = flowBoxes(dr.id);
+    var jobs = boxes.map(function (b) { return D.update("boxes", b.id, { flowId: null }); });
+    Promise.all(jobs).then(function () { return D.remove("flows", dr.id); }).then(function () {
+      toast("Draft discarded — boxes kept as loose boxes");
+      render();
+    });
+  }
+
   /* ---------------- boxes ---------------- */
   function boxesView() {
     var d = db();
+    if (state.flowOpenId) {
+      var openFlow = flowById(state.flowOpenId);
+      if (openFlow && openFlow.status === "done") return flowDetailView(openFlow);
+      state.flowOpenId = null;
+    }
+    var dr = draftFlow();
+    var building = !!(dr && canFlow());
     var filter = state.boxStoreId;
     var chips = ["ALL"].concat(d.stores.map(function (s) { return s.id; }));
     var chipHtml = chips.map(function (id) {
@@ -1040,7 +1210,8 @@
     var list = d.boxes.filter(function (b) { return filter === "ALL" || b.storeId === filter; })
       .sort(function (a, b) { return String(b.createdAt).localeCompare(String(a.createdAt)); });
 
-    var html = '<div class="view"><div class="card"><h3>🧰 Pack a Box</h3>' +
+    var html = '<div class="view"><div class="card" id="bxFormCard"><h3>🧰 Pack a Box' + (building ? " — Draft Flow" : "") + "</h3>" +
+      (building ? draftPanelHtml(dr) : "") +
       '<label class="flabel">Store</label>' + storePickHtml("bxStore", d.stores, state.bxStore || d.stores[0].id) +
       '<label class="flabel">Box No</label><input class="finput" id="bxNo" placeholder="e.g. B14">' +
       '<label class="flabel">Weight (KG)</label><input class="finput" id="bxWeight" type="number" min="0" step="0.1" placeholder="e.g. 12.5">' +
@@ -1052,19 +1223,41 @@
       '<label class="flabel">Items Inside (one per line: ITEM NAME X 5)</label>' +
       '<textarea class="finput" id="bxItems" placeholder="Toy car x 5&#10;Hairdryer Brush x 10"></textarea>' +
       '<label class="flabel">Date</label><input class="finput" id="bxDate" type="date" value="' + todayStr() + '">' +
-      '<div id="bxWarn"></div>' +
-      '<div class="btn-row"><button class="btn" id="bxSave">Save Box</button></div></div>' +
-      '<div class="section-title">Packed Boxes</div>' +
+      '<div id="bxWarn"></div>';
+    if (building) {
+      var dst = flowStats(flowBoxes(dr.id));
+      html += '<div class="btn-row"><button class="btn" id="bxAddAnother">Save Box &amp; Add Another</button></div>' +
+        '<div class="btn-row"><button class="btn green" id="bxMakeFlow"' + (dst.count ? "" : " disabled") + ">✓ Make Flow</button>" +
+        '<button class="btn secondary" id="bxSave">Save as Loose Box</button></div></div>';
+    } else {
+      html += '<div class="btn-row"><button class="btn" id="bxSave">Save Box</button></div></div>';
+    }
+
+    /* ----- Flows / Waybills section ----- */
+    html += '<div class="section-title">🚚 Flows / Waybills</div>';
+    if (canFlow() && !dr) {
+      html += '<button class="btn secondary flow-new" id="flNew">＋ New Flow (Waybill)</button>' +
+        '<p class="small mut" style="margin:2px 2px 10px">Boxes travelling together in one shipment? Start a flow, add each box, then tap Make Flow to get one waybill.</p>';
+    }
+    if (dr) html += draftCardHtml(dr);
+    var done = flowsArr().filter(function (f) { return f.status === "done"; })
+      .sort(function (a, b) { return String(b.createdAt).localeCompare(String(a.createdAt)); });
+    if (!done.length && !dr) html += '<div class="empty"><span class="big">🚚</span>No flows yet.</div>';
+    html += done.map(flowCardHtml).join("");
+
+    html += '<div class="section-title">Packed Boxes</div>' +
       '<div class="store-pick" style="margin-bottom:12px">' + chipHtml + "</div>";
     if (!list.length) html += '<div class="empty"><span class="big">🧰</span>No boxes packed yet.</div>';
     html += list.map(function (b) {
       var label = b.boxNo ? "Box " + b.boxNo : "Box · " + fmtDate(b.date);
-      var msg = "📦 " + label + "\nStore: " + storeName(b.storeId) +
+      var fno = flowNoOf(b);
+      var msg = "📦 " + label + (fno ? "\nWaybill: " + fno : "") + "\nStore: " + storeName(b.storeId) +
         "\nWeight: " + b.weightKg + " kg\nSize: " + b.length + "×" + b.width + "×" + b.height + " cm" +
         "\nItems:\n" + b.items + "\nPacked by: " + b.packedBy + " · " + fmtDate(b.date);
       var st = storeById(b.storeId);
       var wa = "https://wa.me/" + (st && st.whatsapp ? st.whatsapp : "") + "?text=" + encodeURIComponent(msg);
-      return '<div class="list-row"><div class="lr-top"><span class="lr-title">' + esc(label) + '</span>' +
+      return '<div class="list-row"><div class="lr-top"><span class="lr-title">' + esc(label) +
+        (fno ? ' <span class="badge purple">🚚 ' + esc(fno) + "</span>" : "") + '</span>' +
         '<span class="lr-amt">' + esc(b.weightKg) + " kg</span></div>" +
         '<div class="lr-sub">' + esc(storeName(b.storeId)) + " · " + esc(b.length) + "×" + esc(b.width) + "×" + esc(b.height) + " cm · " + fmtDate(b.date) +
         "\n" + esc(b.items) + "\nPacked by " + esc(b.packedBy) + "</div>" +
@@ -1074,7 +1267,65 @@
     }).join("");
     return html + "</div>";
   }
+  function doAddBox(rec) {
+    return D.add("boxes", rec).then(function () {
+      state.boxWarn = null; state.bxDraft = null;
+      if (rec.flowId) {
+        state.bxStore = rec.storeId; // next box starts on the store just used
+        toast("Box added to flow ✔ (" + flowBoxes(rec.flowId).length + " in draft)");
+      } else {
+        toast("Box packed ✔");
+      }
+      render();
+    });
+  }
+  // Reads the Pack a Box form and saves. flowId = draft id when the
+  // box joins the current flow, null for a loose box. Keeps the
+  // existing negative-stock warning (Pack Anyway / Go Back).
+  function saveBoxFromForm(flowId) {
+    var rec = {
+      date: $("#bxDate").value || todayStr(),
+      boxNo: $("#bxNo").value.trim(),
+      storeId: pickVal("bxStore"),
+      weightKg: parseFloat($("#bxWeight").value) || 0,
+      length: parseFloat($("#bxL").value) || 0,
+      width: parseFloat($("#bxW").value) || 0,
+      height: parseFloat($("#bxH").value) || 0,
+      items: $("#bxItems").value.trim(),
+      packedBy: state.user.email,
+      flowId: flowId || null
+    };
+    if (!rec.items) { $("#bxWarn").innerHTML = '<div class="err">Please list the items inside the box.</div>'; return; }
+    // Negative-stock guard: check what this box does to stock levels.
+    var stock = D.computeStock(db(), rec.storeId);
+    var leftMap = {};
+    stock.forEach(function (r) { leftMap[r.name] = r.left; });
+    var warnings = [];
+    D.parseBoxItems(rec.items).forEach(function (it) {
+      var after = (leftMap[it.name] || 0) - it.qty;
+      if (after < 0) warnings.push(it.name + " will go to " + after + " (only " + (leftMap[it.name] || 0) + " in stock)");
+    });
+    if (warnings.length && !state.boxWarn) {
+      state.boxWarn = warnings;
+      state.bxDraft = rec;
+      $("#bxWarn").innerHTML = '<div class="warn">⚠️ <b>Low stock warning:</b><br>' +
+        warnings.map(esc).join("<br>") +
+        '<br>Pack anyway?<div class="btn-row"><button class="btn red small" id="bxForce">Pack Anyway</button>' +
+        '<button class="btn secondary small" id="bxCancelWarn">Go Back</button></div></div>';
+      $("#bxForce").addEventListener("click", function () { doAddBox(state.bxDraft); });
+      $("#bxCancelWarn").addEventListener("click", function () { state.boxWarn = null; render(); });
+      return;
+    }
+    doAddBox(rec);
+  }
   function bindBoxes() {
+    if (state.flowOpenId) {
+      var back = $("#flBack");
+      if (back) back.addEventListener("click", function () {
+        state.flowOpenId = null; render(); window.scrollTo(0, 0);
+      });
+      return;
+    }
     document.querySelectorAll("[data-boxfilter]").forEach(function (b) {
       b.addEventListener("click", function () { state.boxStoreId = b.getAttribute("data-boxfilter"); render(); });
     });
@@ -1083,46 +1334,44 @@
         D.remove("boxes", b.getAttribute("data-boxdel")).then(function () { toast("Box deleted"); render(); });
       });
     });
-    bindStorePicker("bxStore", function (v) { state.bxStore = v; state.boxWarn = null; });
-    $("#bxSave").addEventListener("click", function () {
-      var rec = {
-        date: $("#bxDate").value || todayStr(),
-        boxNo: $("#bxNo").value.trim(),
-        storeId: pickVal("bxStore"),
-        weightKg: parseFloat($("#bxWeight").value) || 0,
-        length: parseFloat($("#bxL").value) || 0,
-        width: parseFloat($("#bxW").value) || 0,
-        height: parseFloat($("#bxH").value) || 0,
-        items: $("#bxItems").value.trim(),
-        packedBy: state.user.email
-      };
-      if (!rec.items) { $("#bxWarn").innerHTML = '<div class="err">Please list the items inside the box.</div>'; return; }
-      // Negative-stock guard: check what this box does to stock levels.
-      var stock = D.computeStock(db(), rec.storeId);
-      var leftMap = {};
-      stock.forEach(function (r) { leftMap[r.name] = r.left; });
-      var warnings = [];
-      D.parseBoxItems(rec.items).forEach(function (it) {
-        var after = (leftMap[it.name] || 0) - it.qty;
-        if (after < 0) warnings.push(it.name + " will go to " + after + " (only " + (leftMap[it.name] || 0) + " in stock)");
+    document.querySelectorAll("[data-flowopen]").forEach(function (c) {
+      c.addEventListener("click", function () {
+        state.flowOpenId = c.getAttribute("data-flowopen"); render(); window.scrollTo(0, 0);
       });
-      if (warnings.length && !state.boxWarn) {
-        state.boxWarn = warnings;
-        state.bxDraft = rec;
-        $("#bxWarn").innerHTML = '<div class="warn">⚠️ <b>Low stock warning:</b><br>' +
-          warnings.map(esc).join("<br>") +
-          '<br>Pack anyway?<div class="btn-row"><button class="btn red small" id="bxForce">Pack Anyway</button>' +
-          '<button class="btn secondary small" id="bxCancelWarn">Go Back</button></div></div>';
-        $("#bxForce").addEventListener("click", function () {
-          D.add("boxes", state.bxDraft).then(function () {
-            state.boxWarn = null; state.bxDraft = null; toast("Box packed ✔"); render();
-          });
-        });
-        $("#bxCancelWarn").addEventListener("click", function () { state.boxWarn = null; render(); });
-        return;
-      }
-      D.add("boxes", rec).then(function () { toast("Box packed ✔"); render(); });
     });
+    document.querySelectorAll("[data-draftdel]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        D.update("boxes", b.getAttribute("data-draftdel"), { flowId: null }).then(function () {
+          toast("Box removed from draft"); render();
+        });
+      });
+    });
+    bindStorePicker("bxStore", function (v) { state.bxStore = v; state.boxWarn = null; });
+    var dr = draftFlow();
+    $("#bxSave").addEventListener("click", function () { saveBoxFromForm(null); });
+    var addAnother = $("#bxAddAnother");
+    if (addAnother) addAnother.addEventListener("click", function () { if (dr) saveBoxFromForm(dr.id); });
+    var mk = $("#bxMakeFlow");
+    if (mk) mk.addEventListener("click", makeFlow);
+    var flNew = $("#flNew");
+    if (flNew) flNew.addEventListener("click", function () {
+      D.add("flows", { flowNo: "", status: "draft", createdBy: state.user.email, date: todayStr() })
+        .then(function () {
+          toast("Draft flow started — add boxes, then tap Make Flow");
+          render();
+          var card = document.getElementById("bxFormCard");
+          if (card && card.scrollIntoView) card.scrollIntoView();
+        });
+    });
+    var flMake2 = $("#flMake2");
+    if (flMake2) flMake2.addEventListener("click", makeFlow);
+    var flResume = $("#flResume");
+    if (flResume) flResume.addEventListener("click", function () {
+      var card = document.getElementById("bxFormCard");
+      if (card && card.scrollIntoView) card.scrollIntoView();
+    });
+    var flDiscard = $("#flDiscard");
+    if (flDiscard) flDiscard.addEventListener("click", discardDraft);
   }
 
   /* ---------------- stock / inventory ---------------- */
@@ -1343,8 +1592,11 @@
       }
       if (sec.key === "boxes") {
         var brows = d.boxes.filter(function (b) { return expInScope([b.storeId], scope); }).slice().sort(byDate);
-        aoa = [["Date", "Box No", "Store", "Weight KG", "Length", "Width", "Height", "Items", "Packed By"]].concat(brows.map(function (b) {
-          return [fmtDate(b.date), b.boxNo, storeName(b.storeId), b.weightKg, b.length, b.width, b.height, b.items, b.packedBy];
+        var flowMap = {};
+        (d.flows || []).forEach(function (f) { flowMap[f.id] = f.flowNo || ""; });
+        aoa = [["Date", "Box No", "Store", "Weight KG", "Length", "Width", "Height", "Items", "Packed By", "Flow"]].concat(brows.map(function (b) {
+          return [fmtDate(b.date), b.boxNo, storeName(b.storeId), b.weightKg, b.length, b.width, b.height, b.items, b.packedBy,
+            b.flowId ? (flowMap[b.flowId] || "") : ""];
         }));
         money = [];
       }
