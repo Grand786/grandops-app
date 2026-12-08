@@ -84,47 +84,29 @@
       { id: "u_bula",    email: "bula16022008@gmail.com",     pin: "5022", role: "stock",   storeId: null }
     ];
     var stores = [
-      { id: "s_go",   name: "G.O / Ship 2 Grow",   managerEmail: "shoaibwattu3452@gmail.com", opening: 2570,  whatsapp: "923334623983" },
-      { id: "s_tg",   name: "T.G / A AND ZON",     managerEmail: "yasiramzon786@gmail.com",   opening: 3303,  whatsapp: "27638811440" },
-      { id: "s_amz",  name: "AMZ CLICK",           managerEmail: "jawadamazondbn@gmail.com",  opening: 19349, whatsapp: "27638811440" },
-      { id: "s_snf",  name: "SNF TRADING",         managerEmail: "jawad.awais1993@gmail.com", opening: 36409, whatsapp: "27815629372" },
-      { id: "s_jna",  name: "J N A",               managerEmail: "jawad.awais786@gmail.com",  opening: 482,   whatsapp: "27815629372" },
-      { id: "s_apex", name: "APEX CART VENTURE",   managerEmail: "mehamazon786@gmail.com",    opening: 17794, whatsapp: "27815629372" }
+      { id: "s_go",   name: "G.O / Ship 2 Grow",   managerEmail: "shoaibwattu3452@gmail.com", opening: 0, whatsapp: "923334623983" },
+      { id: "s_tg",   name: "T.G / A AND ZON",     managerEmail: "yasiramzon786@gmail.com",   opening: 0, whatsapp: "27638811440" },
+      { id: "s_amz",  name: "AMZ CLICK",           managerEmail: "jawadamazondbn@gmail.com",  opening: 0, whatsapp: "27638811440" },
+      { id: "s_snf",  name: "SNF TRADING",         managerEmail: "jawad.awais1993@gmail.com", opening: 0, whatsapp: "27815629372" },
+      { id: "s_jna",  name: "J N A",               managerEmail: "jawad.awais786@gmail.com",  opening: 0, whatsapp: "27815629372" },
+      { id: "s_apex", name: "APEX CART VENTURE",   managerEmail: "mehamazon786@gmail.com",    opening: 0, whatsapp: "27815629372" }
     ];
     var suppliers = ["A2 - Johannesburg", "Bella Jhb", "B9 Kzn", "Amy", "Kelly",
       "B2 kzn Pillows", "F01 Jhb", "Passion Kzn mops", "Ztoo & Lin", "Forever FA", "Istar"
     ].map(function (name, i) {
       return { id: "sup_" + (i + 1), name: name, addedBy: "officecentral786@gmail.com", whatsapp: "" };
     });
-    var funds = [
-      { id: "f_seed1", date: "2026-12-07", storeId: "s_tg", amount: 2757,
-        byEmail: "officecentral786@gmail.com", createdAt: "2026-12-07T10:54:05.000Z" }
-    ];
-    var purchases = [
-      { id: "p_seed1", date: "2026-12-07", storeId: "s_go", forStoreId: "s_go",
-        buyerEmail: "shoaibwattu3452@gmail.com", supplier: "A2 - Johannesburg",
-        items: [{ name: "Abc", qty: 80, amount: 840 }], total: 840,
-        paymentMode: "Cash", receiptPhoto: "", notes: "", status: "In Stock",
-        billNo: "BILL-261207-214947", clientId: "c179667297874415585-0",
-        createdAt: "2026-12-07T21:49:47.000Z" }
-    ];
-    function box(id, date, boxNo, weight, L, W, H, items) {
-      return { id: id, date: date, boxNo: boxNo, storeId: "s_go", weightKg: weight,
-        length: L, width: W, height: H, items: items,
-        packedBy: "bula16022008@gmail.com", createdAt: date + "T16:00:00.000Z" };
-    }
-    var boxes = [
-      box("b_1",  "2026-11-24", "B1-3", 21,   55, 47, 50, "13pc Cookware set X10"),
-      box("b_2",  "2026-11-24", "B4",   15,   65, 40, 52, "Food Processor x80"),
-      box("b_3",  "2026-11-24", "B5",   25.5, 55, 42, 56, "Pink Tablet x48\nBlue Tablet x48"),
-      box("b_4",  "2026-11-24", "",     18,   52, 44, 48, "Mini Blender x60"),
-      box("b_5",  "2026-11-24", "",     20,   60, 38, 40, "Laptop Table x10"),
-      box("b_6",  "2026-11-24", "B10",  13.7, 50, 40, 55, "Hairdryer Brush x29"),
-      box("b_7",  "2026-11-24", "B11",  7.6,  85, 45, 20, "Hairdryer Brush x14"),
-      box("b_8",  "2026-11-24", "B12",  3.8,  85, 45, 20, "Hairdryer Brush x7"),
-      box("b_9",  "2026-11-24", "B13",  3.4,  35, 20, 25, "Astronaut Projector x13"),
-      box("b_10", "2026-11-24", "B1-3", 23,   35, 24, 39, "46pc Socket x24")
-    ];
+    // ZERO SEED (owner's order, 2026-12-08): a fresh database starts
+    // with clean books — no funds, no purchases, no boxes, every
+    // opening balance 0. The original workbook position (openings
+    // totalling R81,824, one T.G funds entry, one Abc purchase, 10
+    // G.O boxes) was removed from the seed after the live books were
+    // zeroed by hand, so a rebuild now comes up zeroed directly.
+    // The catalogue derives from purchases/boxes, so it also starts
+    // empty; the real G.O items arrive via the items file (§ guide).
+    var funds = [];
+    var purchases = [];
+    var boxes = [];
     var items = buildItemCatalogue(purchases, boxes);
     return {
       users: users, stores: stores, suppliers: suppliers, items: items, funds: funds,

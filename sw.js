@@ -2,7 +2,7 @@
    Caches the app shell so the app opens instantly and works
    offline. Data writes made while offline are queued by the
    data layer (data.js) and flushed when the connection returns. */
-var CACHE = "grandops-shell-v18";
+var CACHE = "grandops-shell-v19";
 var SHELL = [
   "./",
   "./index.html",
