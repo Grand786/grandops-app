@@ -851,8 +851,8 @@
       if (t.fromStoreId === sid) rows.push({ date: t.date, ts: t.createdAt, kind: "Transfer Out", amt: -(+t.amount), sub: "To " + storeName(t.toStoreId) });
     });
     d.dues.forEach(function (du) {
-      if (du.debtorStoreId === sid) rows.push({ date: du.date, ts: du.createdAt, kind: "Due · owes " + storeName(du.creditorStoreId), amt: 0, sub: du.item + " × " + du.qty + " · " + du.status });
-      if (du.creditorStoreId === sid) rows.push({ date: du.date, ts: du.createdAt, kind: "Due · gets from " + storeName(du.debtorStoreId), amt: 0, sub: du.item + " × " + du.qty + " · " + du.status });
+      if (du.debtorStoreId === sid) rows.push({ date: du.date, ts: du.createdAt, kind: "Due · owes " + storeName(du.creditorStoreId), amt: 0, sub: "Liye " + fmtR(du.amount) + " · Baqi " + fmtR(dueRemaining(du)) + " · " + dueStatusLabel(du) });
+      if (du.creditorStoreId === sid) rows.push({ date: du.date, ts: du.createdAt, kind: "Due · gets from " + storeName(du.debtorStoreId), amt: 0, sub: "Liye " + fmtR(du.amount) + " · Baqi " + fmtR(dueRemaining(du)) + " · " + dueStatusLabel(du) });
     });
     rows.sort(function (a, b) { return String(b.ts || b.date).localeCompare(String(a.ts || a.date)); });
 
@@ -1578,10 +1578,12 @@
     return html + "</div>";
   }
   /* ---------------- dues ----------------
-     A due is a simple money story: one store TOOK money/goods
-     from another (Liye), some may have been RETURNED (Wapis),
-     and the rest is still owing (Baqi). paidAmount + payments[]
-     track the returns; the card shows only these three figures. */
+     A due is pure money between stores: one store TOOK an
+     amount from another (Liye), some may have been RETURNED
+     (Wapis), and the rest is still owing (Baqi). No items,
+     no quantities, no stock — ever. paidAmount + payments[]
+     track the returns; the card shows the three figures plus
+     a full History of every movement. */
   function duePaid(du) { return +du.paidAmount || 0; }
   function dueRemaining(du) { return Math.max(0, (+du.amount || 0) - duePaid(du)); }
   function dueStatusLabel(du) {
@@ -1609,11 +1611,16 @@
       "</div>" +
       '<div class="lr-sub">' + fmtDate(du.date) +
       (du.settledDate ? " · Settled " + fmtDate(du.settledDate) : "") + "</div>";
-    if ((du.payments || []).length) {
-      html += '<div class="due-pays">' + du.payments.map(function (py) {
-        return '<div class="due-pay">↩ ' + fmtR(py.amount) + " wapis · " + fmtDate(py.date) + "</div>";
-      }).join("") + "</div>";
-    }
+    // History: every money movement on this due, in order —
+    // the amount taken, each return, ending at the Baqi.
+    // (Legacy dues may carry item/qty fields from cross-store
+    // purchases; they are never rendered — dues are money only.)
+    html += '<div class="due-history"><div class="due-hist-title">📜 History</div>' +
+      '<div class="due-hist-row">➕ Liye · Taken — ' + fmtR(du.amount) + " · " + fmtDate(du.date) + "</div>" +
+      (du.payments || []).map(function (py) {
+        return '<div class="due-hist-row">↩ Wapis · Returned — ' + fmtR(py.amount) + " · " + fmtDate(py.date) + "</div>";
+      }).join("") +
+      '<div class="due-hist-row due-hist-final">Baqi · Remaining — ' + fmtR(rem) + "</div></div>";
     if (canReturn) {
       html += '<div class="btn-row"><button class="btn green small" data-return="' + du.id + '">↩ Record Return / Wapis</button></div>';
     }
@@ -1642,8 +1649,6 @@
       html += '<div class="card"><h3>🤝 Add a Due Manually</h3>' +
         '<label class="flabel">Store That Owes (Debtor)</label>' + storePickHtml("duDebtor", d.stores, d.stores[0].id) +
         '<label class="flabel">Store Owed To (Creditor)</label>' + storePickHtml("duCreditor", d.stores, d.stores[0].id) +
-        '<label class="flabel">Item</label><input class="finput" id="duItem" placeholder="Item name">' +
-        '<label class="flabel">Qty</label><input class="finput" id="duQty" type="number" min="0" placeholder="Qty">' +
         '<label class="flabel">Amount (R)</label><input class="finput" id="duAmount" type="number" min="1" placeholder="Amount">' +
         '<label class="flabel">Date</label><input class="finput" id="duDate" type="date" value="' + todayStr() + '">' +
         '<div id="duErr"></div><div class="btn-row"><button class="btn" id="duAdd">Add Due</button></div></div>';
@@ -1661,9 +1666,9 @@
       var deb = pickVal("duDebtor"), cre = pickVal("duCreditor");
       var amt = parseFloat($("#duAmount").value);
       if (deb === cre) { $("#duErr").innerHTML = '<div class="err">Debtor and creditor cannot be the same store.</div>'; return; }
-      if (!amt || amt <= 0 || !$("#duItem").value.trim()) { $("#duErr").innerHTML = '<div class="err">Fill item and a valid amount.</div>'; return; }
+      if (!amt || amt <= 0) { $("#duErr").innerHTML = '<div class="err">Enter a valid amount.</div>'; return; }
       D.add("dues", { date: $("#duDate").value || todayStr(), debtorStoreId: deb, creditorStoreId: cre, amount: amt,
-        item: $("#duItem").value.trim(), qty: parseFloat($("#duQty").value) || 0, status: "Pending",
+        status: "Pending",
         paidAmount: 0, payments: [],
         purchaseId: "", createdBy: state.user.email, settledDate: "" })
         .then(function () { toast("Due added ✔"); render(); });
@@ -4258,14 +4263,14 @@
       if (sec.key === "dues") {
         var drows = d.dues.filter(function (du) { return expInScope([du.debtorStoreId, du.creditorStoreId], scope); }).slice().sort(byDate);
         var dTaken = 0, dReturned = 0, dRemaining = 0;
-        aoa = [["Date", "Payer Store (Gets)", "Owed By Store (Owes)", "Taken (Liye)", "Returned (Wapis)", "Remaining (Baqi)", "Item", "Qty", "Status", "Settled Date", "Created By"]].concat(drows.map(function (du) {
+        aoa = [["Date", "Payer Store (Gets)", "Owed By Store (Owes)", "Taken (Liye)", "Returned (Wapis)", "Remaining (Baqi)", "Status", "Settled Date", "Created By"]].concat(drows.map(function (du) {
           var paid = +du.paidAmount || 0, rem = Math.max(0, (+du.amount || 0) - paid);
           dTaken += +du.amount || 0; dReturned += paid; dRemaining += rem;
-          return [fmtDate(du.date), storeName(du.creditorStoreId), storeName(du.debtorStoreId), +du.amount || 0, paid, rem, du.item, du.qty, dueStatusLabel(du),
+          return [fmtDate(du.date), storeName(du.creditorStoreId), storeName(du.debtorStoreId), +du.amount || 0, paid, rem, dueStatusLabel(du),
             du.settledDate ? fmtDate(du.settledDate) : "", du.createdBy || ""];
         }));
         money = [3, 4, 5];
-        aoa.push(["TOTAL", "", "", dTaken, dReturned, dRemaining, "", "", "", "", ""]);
+        aoa.push(["TOTAL", "", "", dTaken, dReturned, dRemaining, "", "", ""]);
       }
       if (sec.key === "boxes") {
         var brows = d.boxes.filter(function (b) { return expInScope([b.storeId], scope); }).slice().sort(byDate);

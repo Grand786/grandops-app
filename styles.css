@@ -345,8 +345,10 @@ tr.sk-detail-row td{text-align:left; background:#fafaff; font-weight:500}
   background:#fafaff; border:1px solid #eef0fa; border-radius:12px; padding:11px 12px}
 .due-amt{min-width:0}
 .due-val{display:block; font-size:15.5px; font-weight:800; margin-top:2px; white-space:nowrap}
-.due-pays{margin-top:9px}
-.due-pay{font-size:12.5px; color:var(--muted); padding:2px 0}
+.due-history{margin-top:10px; border-top:1px dashed #e3e6f5; padding-top:8px}
+.due-hist-title{font-size:12px; font-weight:800; letter-spacing:.04em; text-transform:uppercase; color:var(--muted); margin-bottom:4px}
+.due-hist-row{font-size:13px; padding:2.5px 0; color:#33334d}
+.due-hist-final{font-weight:800; border-top:1px solid #eef0fa; margin-top:4px; padding-top:6px}
 
 /* ---------- Flows / waybills ---------- */
 .btn[disabled]{opacity:.45; box-shadow:none; pointer-events:none}
