@@ -475,8 +475,8 @@
   var NAV = {
     owner: [
       ["home", "🏠", "Home"], ["funds", "💰", "Funds"], ["approvals", "✅", "Approvals"],
-      ["dues", "🤝", "Dues"], ["stock", "📦", "Stock"], ["boxes", "🧰", "Boxes"],
-      ["orders", "🛒", "Orders"], ["settings", "⚙️", "Stores"]
+      ["dues", "🤝", "Dues"], ["purchases", "🧾", "Purchases"], ["stock", "📦", "Stock"],
+      ["boxes", "🧰", "Boxes"], ["orders", "🛒", "Orders"], ["settings", "⚙️", "Stores"]
     ],
     manager: [
       ["home", "🏠", "Home"], ["add", "🧾", "Add Bill"], ["purchases", "🛒", "Purchases"], ["transfer", "🔁", "Transfer"],
